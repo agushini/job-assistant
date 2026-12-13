@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm run lint)",
+      "Bash(npm run build)",
+      "Bash(npx drizzle-kit generate)",
+      "Bash(git status)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Read(./**/.env*)",
+      "Edit(./**/.env*)",
+      "Bash(npx drizzle-kit push:*)"
+    ]
+  }
+}

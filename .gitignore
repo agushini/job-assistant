@@ -1,0 +1,9 @@
+# macOS
+.DS_Store
+
+# Personal Claude Code notes and settings
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Secrets (the app folder also ignores these)
+.env*
