@@ -1,0 +1,14 @@
+{
+  "eslint.workingDirectories": [
+    "./job-app-assistant"
+  ],
+  "typescript.tsdk": "job-app-assistant/node_modules/typescript/lib",
+  "files.exclude": {
+    "**/.DS_Store": true,
+    "**/.next": true
+  },
+  "search.exclude": {
+    "**/node_modules": true,
+    "**/package-lock.json": true
+  }
+}
