@@ -24,7 +24,7 @@ The project has two parts that run together:
 ### Prerequisites
 
 - Node.js 20+ and npm
-- A PostgreSQL database (local or hosted, e.g. Supabase)
+- A Supabase project (PostgreSQL database)
 - An Anthropic API key and a Google Gemini API key (only needed when `USE_LLM_API=true`)
 - Google Chrome
 
@@ -38,18 +38,24 @@ npm install
 Create `job-app-assistant/.env.local` with:
 
 ```bash
-DATABASE_URL=postgres://user:password@host:5432/dbname
+DATABASE_URL=postgres://user:password@host:6543/postgres
 ANTHROPIC_API_KEY=your-anthropic-key
 GOOGLEGENAI_API_KEY=your-gemini-key
 # false = return mock data and make no paid LLM calls
 USE_LLM_API=false
 ```
 
-Apply the database migrations:
+Set up the database tables:
+
+1. Use Supabase's **pooled** connection string (port `6543`) for `DATABASE_URL`
+2. The SQL migrations are already generated in `job-app-assistant/src/db/migrations/`. On a fresh database, paste each `.sql` file into Supabase's **SQL Editor** in order (`0000_...`, then `0001_...`) and run it
+3. After changing `src/db/schema.ts`, generate a new migration and paste the new `.sql` file into the SQL Editor the same way:
 
 ```bash
-npx drizzle-kit migrate
+npx drizzle-kit generate
 ```
+
+> Don't use `drizzle-kit push` or `drizzle-kit migrate`: they crash against this Supabase database.
 
 Start the dev server (keep it running while you use the extension):
 
