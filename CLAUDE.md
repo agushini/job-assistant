@@ -24,7 +24,7 @@ Portfolio project: a Next.js web app plus a Chrome extension that fills job appl
 - **Model tiering:** cheap models for mechanical work (field mapping, parsing), Sonnet only for real writing (screener answers). Avoid redundant calls.
 - **Styling:** CSS Modules only. Never inline styles.
 - **Secrets:** never read, print or commit `.env.local` or any `.env*` file.
-- **Small changes:** one fix per branch and pull request, so the history reads well in an interview.
+- **Small changes:** one fix per branch and pull request, so the history reads well in an interview. Its fine to have small readMe changes and ClaudeMD changes in unrelated PRs.
 
 ## Running locally
 
