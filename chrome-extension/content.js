@@ -115,8 +115,6 @@ function getGroupContext(input) {
   return null;
 }
 
-// Type-to-search dropdowns (react-select, MUI Autocomplete, Headless UI, etc.)
-// identify themselves with these standard ARIA attributes.
 // The choices a native <select> offers, as the text a person sees — so the model
 // can pick one exactly instead of guessing free text. Skips disabled options and
 // placeholders like <option value="">Select...</option>. fillNativeSelect() later
@@ -131,6 +129,8 @@ function getSelectOptions(input) {
     .filter(Boolean);
 }
 
+// Type-to-search dropdowns (react-select, MUI Autocomplete, Headless UI, etc.)
+// identify themselves with these standard ARIA attributes.
 function isCombobox(input) {
   const autocomplete = input.getAttribute("aria-autocomplete");
   return (
@@ -221,24 +221,21 @@ function setNativeValue(element, value) {
   element.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-function findMatchingOption(value) {
-  const ariaOptions = document.querySelectorAll('[role="option"]');
-  const ariaMatch = Array.from(ariaOptions).find(
-    (el) =>
-      isVisible(el) &&
-      el.textContent?.trim().toLowerCase().includes(value.trim().toLowerCase()),
-  );
-  if (ariaMatch) return ariaMatch;
-
-  const fallbackCandidates = document.querySelectorAll(
+// Last resort for dropdowns that don't use ARIA roles at all. ARIA options are
+// already handled (scoped, best-match-first) by getVisibleOptions + pickBestOption,
+// so this only looks at generic list-like elements — and only accepts an EXACT
+// text match, because selectors this broad match lots of unrelated page content.
+function findNonAriaOption(value) {
+  const target = value.trim().toLowerCase();
+  const candidates = document.querySelectorAll(
     'li, [role="listbox"] *, [class*="option" i]',
   );
-  const fallbackMatch = Array.from(fallbackCandidates).find(
-    (el) =>
-      isVisible(el) &&
-      el.textContent?.trim().toLowerCase() === value.trim().toLowerCase(),
+  return (
+    Array.from(candidates).find(
+      (el) =>
+        el.textContent?.trim().toLowerCase() === target && isVisible(el),
+    ) || null
   );
-  return fallbackMatch || null;
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -289,13 +286,36 @@ async function waitForOptions(input, timeoutMs) {
 
 // Exact text first, then "starts with", then "contains" — so "United States"
 // picks "United States +1" rather than some longer option that merely contains it.
+// Short answers ("No", "Yes", "Male") are where loose matching goes wrong, so:
+// - matches must be whole words: "No" won't match "None of the above", and
+//   "Male" won't match "Female" (a length check alone can't stop that one)
+// - "contains" is skipped for short plain WORDS (under 4 letters), since a bare
+//   "No" or "Yes" inside a longer sentence is usually a different answer; codes
+//   like "+1" still use it
+// - for "starts with", the SHORTEST option wins, so "United States" picks
+//   "United States +1" over "United States Minor Outlying Islands +1"
+// - for "contains", the list's own order wins: when several options share a
+//   value (many countries are "+1"), sites put the common choice first
+const MIN_CONTAINS_LENGTH = 4;
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function pickBestOption(options, value) {
   const target = value.trim().toLowerCase();
+  if (!target) return null;
+
   const text = (o) => o.textContent.trim().toLowerCase();
+  const word = escapeRegExp(target);
+  const startsWithWord = new RegExp(`^${word}(?![a-z0-9])`);
+  const containsWord = new RegExp(`(?<![a-z0-9])${word}(?![a-z0-9])`);
+  const shortest = (matches) =>
+    matches.sort((a, b) => text(a).length - text(b).length)[0] || null;
+
   return (
     options.find((o) => text(o) === target) ||
-    options.find((o) => text(o).startsWith(target)) ||
-    options.find((o) => text(o).includes(target)) ||
+    shortest(options.filter((o) => startsWithWord.test(text(o)))) ||
+    ((target.length >= MIN_CONTAINS_LENGTH || /[^a-z]/.test(target)) &&
+      options.find((o) => containsWord.test(text(o)))) ||
     null
   );
 }
@@ -312,8 +332,7 @@ async function fillInteractiveWidget(input, value) {
     options = await waitForOptions(input, 1000);
   }
 
-  // Last resort for widgets that don't use ARIA roles at all.
-  const match = pickBestOption(options, value) || findMatchingOption(value);
+  const match = pickBestOption(options, value) || findNonAriaOption(value);
 
   if (match) {
     simulateClick(match);
@@ -343,6 +362,15 @@ async function fillField(input, value) {
   await new Promise((resolve) => setTimeout(resolve, 150));
 
   if (input.value === value) {
+    return true;
+  }
+
+  // Masked inputs reformat what we typed (phone "5551234567" becomes
+  // "(555) 123-4567", dates gain slashes). The value is different but it's
+  // there, so the fill worked — don't hand it to the widget path, which would
+  // clear it on failure. Only an input that rejected our text entirely is
+  // treated as a possible non-ARIA widget.
+  if (input.value.trim() !== "") {
     return true;
   }
 
@@ -401,14 +429,6 @@ function fieldSignature(fieldData) {
   return `${fieldData.id || ""}|${fieldData.name || ""}|${fieldData.associatedLabel || ""}`;
 }
 
-function getSelectOptions(input){
-  if (input.tagName !== "SELECT") return null;
-  return Array.from(input.options)
-    .filter((opt) => !opt.disabled && opt.value !== "")
-    .map((opt) => opt.text.trim())
-    .filter(Boolean);
-}
-
 function scanAndReportFields() {
   const allInputsOnPage = document.querySelectorAll("input, textarea, select");
 
@@ -438,7 +458,6 @@ function scanAndReportFields() {
             : null,
         optionCount: selectOptions ? selectOptions.length : null,
         isLikelyEeo: isLikelyEeoField(associatedLabel || nearbyText),
-        options: getSelectOptions(input)
       };
     });
 

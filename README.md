@@ -43,6 +43,9 @@ ANTHROPIC_API_KEY=your-anthropic-key
 GOOGLEGENAI_API_KEY=your-gemini-key
 # false = return mock data and make no paid LLM calls
 USE_LLM_API=false
+# also needs USE_LLM_API=true; gates the Sonnet screener-answer route
+# (the most expensive call), so field mapping can run for real while answers stay mock
+USE_SONNET=false
 ```
 
 Set up the database tables:
