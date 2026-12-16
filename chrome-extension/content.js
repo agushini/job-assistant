@@ -429,11 +429,52 @@ function fieldSignature(fieldData) {
   return `${fieldData.id || ""}|${fieldData.name || ""}|${fieldData.associatedLabel || ""}`;
 }
 
-function scanAndReportFields() {
-  const allInputsOnPage = document.querySelectorAll("input, textarea, select");
+// Custom dropdowns (react-select etc.) only put their options in the DOM while
+// open, so open the list, read it, and close it again.
+async function readComboboxOptions(input) {
+  input.focus({ preventScroll: true });
+  simulateClick(input);
+  let options = await waitForOptions(input, 300);
+  if (options.length === 0) {
+    pressKey(input, "ArrowDown");
+    options = await waitForOptions(input, 300);
+  }
 
-  const allFields = Array.from(allInputsOnPage)
-    .filter(isFillableField)
+  pressKey(input, "Escape");
+  input.blur();
+
+  // Dropdowns that load options as you type (e.g. location search) show none here.
+  if (options.length === 0) return null;
+  return [...new Set(options.map((o) => o.textContent.trim()).filter(Boolean))];
+}
+
+// Opening dropdowns mutates the DOM, which re-triggers the observer below.
+// This guard stops a second scan from starting while one is running.
+let scanInProgress = false;
+let rescanRequested = false;
+
+async function scanAndReportFields() {
+  if (scanInProgress) {
+    rescanRequested = true;
+    return;
+  }
+  scanInProgress = true;
+  try {
+    await scanAndReportFieldsOnce();
+  } finally {
+    scanInProgress = false;
+  }
+  if (rescanRequested) {
+    rescanRequested = false;
+    scanAndReportFields();
+  }
+}
+
+async function scanAndReportFieldsOnce() {
+  const allInputsOnPage = document.querySelectorAll("input, textarea, select");
+  const fillableInputs = Array.from(allInputsOnPage).filter(isFillableField);
+
+  const allFields = fillableInputs
     .map((input, index) => {
       const associatedLabel = getAssociatedLabel(input);
       const selectOptions = getSelectOptions(input);
@@ -475,6 +516,18 @@ function scanAndReportFields() {
   }
 
   newFields.forEach((f) => alreadyRequestedFields.add(fieldSignature(f)));
+
+  // One at a time, so only one list is ever open. Only new fields are opened,
+  // so a rescan doesn't reopen them. EEO fields skip the mapping call anyway.
+  for (const field of newFields) {
+    const input = fillableInputs[field.index];
+    if (field.tag === "SELECT" || field.isLikelyEeo || !isCombobox(input)) continue;
+
+    const comboOptions = await readComboboxOptions(input);
+    if (!comboOptions) continue;
+    field.optionCount = comboOptions.length;
+    field.options = comboOptions.length <= MAX_SELECT_OPTIONS ? comboOptions : null;
+  }
 
   // Only include the JD in the payload the FIRST time we send it —
   // the backend can hold onto it from there (see note below).
