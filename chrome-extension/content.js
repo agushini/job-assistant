@@ -121,6 +121,8 @@ function getGroupContext(input) {
 // can pick one exactly instead of guessing free text. Skips disabled options and
 // placeholders like <option value="">Select...</option>. fillNativeSelect() later
 // matches this text back to the option and sets its underlying .value.
+const MAX_SELECT_OPTIONS = 30;
+
 function getSelectOptions(input) {
   if (input.tagName !== "SELECT") return null;
   return Array.from(input.options)
@@ -414,6 +416,7 @@ function scanAndReportFields() {
     .filter(isFillableField)
     .map((input, index) => {
       const associatedLabel = getAssociatedLabel(input);
+      const selectOptions = getSelectOptions(input);
       const nearbyText = getNearbyText(input);
       return {
         index,
@@ -426,7 +429,14 @@ function scanAndReportFields() {
         associatedLabel,
         nearbyText,
         groupContext: getGroupContext(input),
-        options: getSelectOptions(input),
+        // Long lists (schools, countries) would cost thousands of tokens, so
+        // only send the list when it's short; optionCount still tells the model
+        // it's a dropdown, and fillNativeSelect() matches its free-text answer.
+        options:
+          selectOptions && selectOptions.length <= MAX_SELECT_OPTIONS
+            ? selectOptions
+            : null,
+        optionCount: selectOptions ? selectOptions.length : null,
         isLikelyEeo: isLikelyEeoField(associatedLabel || nearbyText),
         options: getSelectOptions(input)
       };
