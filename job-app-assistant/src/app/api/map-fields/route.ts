@@ -81,8 +81,18 @@ falling back to nearbyText, placeholder, or name/id if needed.
 If a field has a "groupContext", it lists the labels of the fields grouped right next to it — use it to disambiguate
 short labels. For example, a "Country" field grouped with "Phone" is the phone number's country code, not where the
 candidate lives; a "Year" field grouped with "Graduation" refers to the graduation year.
-For open-ended free-text questions (e.g. "why do you want to work here," "describe a time when...") always return an empty string with "low" 
-confidence — these will be handled separately.
+Every field gets a "fieldCategory". Choose it with these rules, checked in order:
+1. The field has an "options" array or an "optionCount" → "factual" (or "subjective_rating" if it is a self-assessment scale).
+2. The field asks the candidate to write their own answer in sentences → "open_ended". Examples: "Why do you want to work
+   here?", "Describe a time when...", "Tell us about a project you're proud of", "Anything else you'd like us to know?",
+   cover letter or "additional information" boxes. A "tag" of "TEXTAREA" is a strong sign, but a plain text input asking
+   one of these questions is still "open_ended".
+3. Anything else that can be answered by looking up a fact in the profile (name, email, dates, school, URLs, years of
+   experience) → "factual".
+The "open_ended" label is what routes a field to a separate, stronger writing model. If you label a free-text question
+"factual", it is left blank and never answered — so when in doubt between "factual" and "open_ended" for a question that
+asks for sentences, choose "open_ended".
+For "open_ended" fields, return an empty string with "low" confidence. Do not write the answer yourself.
 If a field includes an "options" array, you MUST return a value that exactly matches one of the given strings (or empty 
 string if none genuinely apply). Categorize these fields as "factual", never "open_ended" — 
 selecting among a fixed list is a lookup task, not free writing.
