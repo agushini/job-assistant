@@ -17,6 +17,10 @@ Portfolio project: a Next.js web app plus a Chrome extension that fills job appl
 - `chrome-extension/`: Manifest V3 extension in plain JavaScript (no build step)
 - Each folder has its own `CLAUDE.md` with folder-specific rules
 
+## Programming rules
+
+- Comments: 1-2 lines, explain *why* (not what). Longer only for genuinely non-obvious logic.
+
 ## Rules that apply everywhere
 
 - **Human in the loop:** the extension fills fields for review. Never add code that submits a form.
