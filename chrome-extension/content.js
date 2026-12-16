@@ -73,6 +73,71 @@ function getNearbyText(input) {
   return null;
 }
 
+// Labels of the fields that sit right next to this one (e.g. "Country" grouped
+// with "Phone"). Walks up from the input until it reaches the smallest ancestor
+// that also contains another fillable field — that ancestor is the field's group.
+// Works with or without <fieldset>, so it isn't tied to any one site's markup.
+const MAX_GROUP_SIZE = 3;
+
+function getGroupContext(input) {
+  let ancestor = input.parentElement;
+
+  while (ancestor && ancestor !== document.body) {
+    const otherFields = Array.from(
+      ancestor.querySelectorAll("input, textarea, select"),
+    ).filter((other) => other !== input && isFillableField(other));
+
+    if (otherFields.length > 0) {
+      // Too many neighbours means we've climbed into a whole form section,
+      // not a small related group — that context would be noise.
+      if (otherFields.length > MAX_GROUP_SIZE) return null;
+
+      const legend = ancestor.matches("fieldset")
+        ? ancestor.querySelector("legend")?.textContent.trim() || null
+        : null;
+      const otherLabels = otherFields
+        .map(
+          (other) =>
+            getAssociatedLabel(other) ||
+            other.getAttribute("aria-label") ||
+            other.placeholder ||
+            null,
+        )
+        .filter(Boolean);
+
+      if (!legend && otherLabels.length === 0) return null;
+      return { legend, otherLabels };
+    }
+
+    ancestor = ancestor.parentElement;
+  }
+
+  return null;
+}
+
+// Type-to-search dropdowns (react-select, MUI Autocomplete, Headless UI, etc.)
+// identify themselves with these standard ARIA attributes.
+// The choices a native <select> offers, as the text a person sees — so the model
+// can pick one exactly instead of guessing free text. Skips disabled options and
+// placeholders like <option value="">Select...</option>. fillNativeSelect() later
+// matches this text back to the option and sets its underlying .value.
+function getSelectOptions(input) {
+  if (input.tagName !== "SELECT") return null;
+  return Array.from(input.options)
+    .filter((opt) => !opt.disabled && opt.value !== "")
+    .map((opt) => opt.text.trim())
+    .filter(Boolean);
+}
+
+function isCombobox(input) {
+  const autocomplete = input.getAttribute("aria-autocomplete");
+  return (
+    input.getAttribute("role") === "combobox" ||
+    autocomplete === "list" ||
+    autocomplete === "both"
+  );
+}
+
 function isVisible(el) {
   const style = window.getComputedStyle(el);
   return (
@@ -174,21 +239,88 @@ function findMatchingOption(value) {
   return fallbackMatch || null;
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A real mouse click is a sequence of events, not just "click". Many widgets
+// listen for an earlier one: react-select opens on mousedown, Radix on pointerdown.
+function simulateClick(el) {
+  const opts = { bubbles: true, cancelable: true, view: window, button: 0 };
+  el.dispatchEvent(new PointerEvent("pointerdown", opts));
+  el.dispatchEvent(new MouseEvent("mousedown", opts));
+  el.dispatchEvent(new PointerEvent("pointerup", opts));
+  el.dispatchEvent(new MouseEvent("mouseup", opts));
+  el.dispatchEvent(new MouseEvent("click", opts));
+}
+
+function pressKey(el, key) {
+  el.dispatchEvent(
+    new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true }),
+  );
+}
+
+// Visible [role="option"] elements for this combobox. Prefer the listbox the
+// input points at (aria-controls / aria-owns) so we never click an option that
+// belongs to a different dropdown; fall back to the whole page.
+function getVisibleOptions(input) {
+  const listboxId =
+    input.getAttribute("aria-controls") || input.getAttribute("aria-owns");
+  const listbox = listboxId ? document.getElementById(listboxId) : null;
+
+  if (listbox) {
+    const scoped = Array.from(listbox.querySelectorAll('[role="option"]')).filter(isVisible);
+    if (scoped.length > 0) return scoped;
+  }
+  return Array.from(document.querySelectorAll('[role="option"]')).filter(isVisible);
+}
+
+// Lists often render a beat after opening (or after a network search), so poll
+// briefly instead of waiting one fixed amount of time.
+async function waitForOptions(input, timeoutMs) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const options = getVisibleOptions(input);
+    if (options.length > 0) return options;
+    await wait(100);
+  }
+  return [];
+}
+
+// Exact text first, then "starts with", then "contains" — so "United States"
+// picks "United States +1" rather than some longer option that merely contains it.
+function pickBestOption(options, value) {
+  const target = value.trim().toLowerCase();
+  const text = (o) => o.textContent.trim().toLowerCase();
+  return (
+    options.find((o) => text(o) === target) ||
+    options.find((o) => text(o).startsWith(target)) ||
+    options.find((o) => text(o).includes(target)) ||
+    null
+  );
+}
+
 async function fillInteractiveWidget(input, value) {
   input.focus();
-  input.click();
+  simulateClick(input); // open the list the way a real click would
+  setNativeValue(input, value); // type the search text to filter it
 
-  setNativeValue(input, value);
+  let options = await waitForOptions(input, 1000);
+  if (options.length === 0) {
+    // Standard ARIA combobox keyboard behaviour: ArrowDown opens the list.
+    pressKey(input, "ArrowDown");
+    options = await waitForOptions(input, 1000);
+  }
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
-
-  const match = findMatchingOption(value);
+  // Last resort for widgets that don't use ARIA roles at all.
+  const match = pickBestOption(options, value) || findMatchingOption(value);
 
   if (match) {
-    match.click();
+    simulateClick(match);
     return true;
   }
 
+  // Don't leave our search text behind where it looks like a real answer.
+  setNativeValue(input, "");
+  pressKey(input, "Escape");
   input.blur();
   return false;
 }
@@ -196,6 +328,12 @@ async function fillInteractiveWidget(input, value) {
 async function fillField(input, value) {
   if (input.tagName === "SELECT") {
     return fillNativeSelect(input, value);
+  }
+
+  // A combobox accepts any typed text as its search query, so "the input holds
+  // my text" does NOT mean an option was chosen. Always go pick the option.
+  if (isCombobox(input)) {
+    return await fillInteractiveWidget(input, value);
   }
 
   setNativeValue(input, value);
@@ -261,6 +399,14 @@ function fieldSignature(fieldData) {
   return `${fieldData.id || ""}|${fieldData.name || ""}|${fieldData.associatedLabel || ""}`;
 }
 
+function getSelectOptions(input){
+  if (input.tagName !== "SELECT") return null;
+  return Array.from(input.options)
+    .filter((opt) => !opt.disabled && opt.value !== "")
+    .map((opt) => opt.text.trim())
+    .filter(Boolean);
+}
+
 function scanAndReportFields() {
   const allInputsOnPage = document.querySelectorAll("input, textarea, select");
 
@@ -279,7 +425,10 @@ function scanAndReportFields() {
         ariaLabel: input.getAttribute("aria-label") || null,
         associatedLabel,
         nearbyText,
+        groupContext: getGroupContext(input),
+        options: getSelectOptions(input),
         isLikelyEeo: isLikelyEeoField(associatedLabel || nearbyText),
+        options: getSelectOptions(input)
       };
     });
 

@@ -77,7 +77,10 @@ Here are form fields detected on a job application page:
 ${JSON.stringify(fillableFields, null, 2)}
 
 For each field, determine what profile value (if any) should fill it. Use the field's associatedLabel first, 
-falling back to nearbyText, placeholder, or name/id if needed. 
+falling back to nearbyText, placeholder, or name/id if needed.
+If a field has a "groupContext", it lists the labels of the fields grouped right next to it — use it to disambiguate
+short labels. For example, a "Country" field grouped with "Phone" is the phone number's country code, not where the
+candidate lives; a "Year" field grouped with "Graduation" refers to the graduation year.
 For open-ended free-text questions (e.g. "why do you want to work here," "describe a time when...") always return an empty string with "low" 
 confidence — these will be handled separately.
 If a field includes an "options" array, you MUST return a value that exactly matches one of the given strings (or empty 
