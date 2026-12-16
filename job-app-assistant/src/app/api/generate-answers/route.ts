@@ -5,6 +5,7 @@ import {
   profiles,
   workExperiences,
   education,
+  certificationsAwards,
   supplementalQa,
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
@@ -29,7 +30,8 @@ export async function POST(req: Request) {
     return Response.json({ error: "No profile found" }, { status: 404 });
   }
 
-  const [workRows, qaRows] = await Promise.all([
+  // Independent reads, so run them in parallel: total wait is the slowest query, not the sum.
+  const [workRows, qaRows, eduRows, certRows] = await Promise.all([
     db
       .select()
       .from(workExperiences)
@@ -38,6 +40,14 @@ export async function POST(req: Request) {
       .select()
       .from(supplementalQa)
       .where(eq(supplementalQa.profileId, profile.id)),
+    db
+      .select()
+      .from(education)
+      .where(eq(education.profileId, profile.id)),
+    db
+      .select()
+      .from(certificationsAwards)
+      .where(eq(certificationsAwards.profileId, profile.id)),
   ]);
 
   if (!useRealApi) {
@@ -53,7 +63,17 @@ export async function POST(req: Request) {
 
   const contextBlock = `
 RESUME DATA:
-${JSON.stringify({ name: profile.fullName, skills: profile.skills, workExperiences: workRows }, null, 2)}
+${JSON.stringify(
+  {
+    name: profile.fullName,
+    skills: profile.skills,
+    workExperiences: workRows,
+    education: eduRows,
+    certificationsAwards: certRows,
+  },
+  null,
+  2
+)}
 
 SUPPLEMENTAL INFO PROVIDED BY THE CANDIDATE (use this heavily — it's their own words about themselves):
 ${qaRows.map((qa) => `Q: ${qa.question}\nA: ${qa.answer}`).join("\n\n") || "(none provided)"}
