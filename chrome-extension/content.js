@@ -73,6 +73,73 @@ function getNearbyText(input) {
   return null;
 }
 
+// Labels of the fields that sit right next to this one (e.g. "Country" grouped
+// with "Phone"). Walks up from the input until it reaches the smallest ancestor
+// that also contains another fillable field — that ancestor is the field's group.
+// Works with or without <fieldset>, so it isn't tied to any one site's markup.
+const MAX_GROUP_SIZE = 3;
+
+function getGroupContext(input) {
+  let ancestor = input.parentElement;
+
+  while (ancestor && ancestor !== document.body) {
+    const otherFields = Array.from(
+      ancestor.querySelectorAll("input, textarea, select"),
+    ).filter((other) => other !== input && isFillableField(other));
+
+    if (otherFields.length > 0) {
+      // Too many neighbours means we've climbed into a whole form section,
+      // not a small related group — that context would be noise.
+      if (otherFields.length > MAX_GROUP_SIZE) return null;
+
+      const legend = ancestor.matches("fieldset")
+        ? ancestor.querySelector("legend")?.textContent.trim() || null
+        : null;
+      const otherLabels = otherFields
+        .map(
+          (other) =>
+            getAssociatedLabel(other) ||
+            other.getAttribute("aria-label") ||
+            other.placeholder ||
+            null,
+        )
+        .filter(Boolean);
+
+      if (!legend && otherLabels.length === 0) return null;
+      return { legend, otherLabels };
+    }
+
+    ancestor = ancestor.parentElement;
+  }
+
+  return null;
+}
+
+// The choices a native <select> offers, as the text a person sees — so the model
+// can pick one exactly instead of guessing free text. Skips disabled options and
+// placeholders like <option value="">Select...</option>. fillNativeSelect() later
+// matches this text back to the option and sets its underlying .value.
+const MAX_SELECT_OPTIONS = 30;
+
+function getSelectOptions(input) {
+  if (input.tagName !== "SELECT") return null;
+  return Array.from(input.options)
+    .filter((opt) => !opt.disabled && opt.value !== "")
+    .map((opt) => opt.text.trim())
+    .filter(Boolean);
+}
+
+// Type-to-search dropdowns (react-select, MUI Autocomplete, Headless UI, etc.)
+// identify themselves with these standard ARIA attributes.
+function isCombobox(input) {
+  const autocomplete = input.getAttribute("aria-autocomplete");
+  return (
+    input.getAttribute("role") === "combobox" ||
+    autocomplete === "list" ||
+    autocomplete === "both"
+  );
+}
+
 function isVisible(el) {
   const style = window.getComputedStyle(el);
   return (
@@ -154,41 +221,127 @@ function setNativeValue(element, value) {
   element.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-function findMatchingOption(value) {
-  const ariaOptions = document.querySelectorAll('[role="option"]');
-  const ariaMatch = Array.from(ariaOptions).find(
-    (el) =>
-      isVisible(el) &&
-      el.textContent?.trim().toLowerCase().includes(value.trim().toLowerCase()),
-  );
-  if (ariaMatch) return ariaMatch;
-
-  const fallbackCandidates = document.querySelectorAll(
+// Last resort for dropdowns that don't use ARIA roles at all. ARIA options are
+// already handled (scoped, best-match-first) by getVisibleOptions + pickBestOption,
+// so this only looks at generic list-like elements — and only accepts an EXACT
+// text match, because selectors this broad match lots of unrelated page content.
+function findNonAriaOption(value) {
+  const target = value.trim().toLowerCase();
+  const candidates = document.querySelectorAll(
     'li, [role="listbox"] *, [class*="option" i]',
   );
-  const fallbackMatch = Array.from(fallbackCandidates).find(
-    (el) =>
-      isVisible(el) &&
-      el.textContent?.trim().toLowerCase() === value.trim().toLowerCase(),
+  return (
+    Array.from(candidates).find(
+      (el) =>
+        el.textContent?.trim().toLowerCase() === target && isVisible(el),
+    ) || null
   );
-  return fallbackMatch || null;
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A real mouse click is a sequence of events, not just "click". Many widgets
+// listen for an earlier one: react-select opens on mousedown, Radix on pointerdown.
+function simulateClick(el) {
+  const opts = { bubbles: true, cancelable: true, view: window, button: 0 };
+  el.dispatchEvent(new PointerEvent("pointerdown", opts));
+  el.dispatchEvent(new MouseEvent("mousedown", opts));
+  el.dispatchEvent(new PointerEvent("pointerup", opts));
+  el.dispatchEvent(new MouseEvent("mouseup", opts));
+  el.dispatchEvent(new MouseEvent("click", opts));
+}
+
+function pressKey(el, key) {
+  el.dispatchEvent(
+    new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true }),
+  );
+}
+
+// Visible [role="option"] elements for this combobox. Prefer the listbox the
+// input points at (aria-controls / aria-owns) so we never click an option that
+// belongs to a different dropdown; fall back to the whole page.
+function getVisibleOptions(input) {
+  const listboxId =
+    input.getAttribute("aria-controls") || input.getAttribute("aria-owns");
+  const listbox = listboxId ? document.getElementById(listboxId) : null;
+
+  if (listbox) {
+    const scoped = Array.from(listbox.querySelectorAll('[role="option"]')).filter(isVisible);
+    if (scoped.length > 0) return scoped;
+  }
+  return Array.from(document.querySelectorAll('[role="option"]')).filter(isVisible);
+}
+
+// Lists often render a beat after opening (or after a network search), so poll
+// briefly instead of waiting one fixed amount of time.
+async function waitForOptions(input, timeoutMs) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const options = getVisibleOptions(input);
+    if (options.length > 0) return options;
+    await wait(100);
+  }
+  return [];
+}
+
+// Exact text first, then "starts with", then "contains" — so "United States"
+// picks "United States +1" rather than some longer option that merely contains it.
+// Short answers ("No", "Yes", "Male") are where loose matching goes wrong, so:
+// - matches must be whole words: "No" won't match "None of the above", and
+//   "Male" won't match "Female" (a length check alone can't stop that one)
+// - "contains" is skipped for short plain WORDS (under 4 letters), since a bare
+//   "No" or "Yes" inside a longer sentence is usually a different answer; codes
+//   like "+1" still use it
+// - for "starts with", the SHORTEST option wins, so "United States" picks
+//   "United States +1" over "United States Minor Outlying Islands +1"
+// - for "contains", the list's own order wins: when several options share a
+//   value (many countries are "+1"), sites put the common choice first
+const MIN_CONTAINS_LENGTH = 4;
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function pickBestOption(options, value) {
+  const target = value.trim().toLowerCase();
+  if (!target) return null;
+
+  const text = (o) => o.textContent.trim().toLowerCase();
+  const word = escapeRegExp(target);
+  const startsWithWord = new RegExp(`^${word}(?![a-z0-9])`);
+  const containsWord = new RegExp(`(?<![a-z0-9])${word}(?![a-z0-9])`);
+  const shortest = (matches) =>
+    matches.sort((a, b) => text(a).length - text(b).length)[0] || null;
+
+  return (
+    options.find((o) => text(o) === target) ||
+    shortest(options.filter((o) => startsWithWord.test(text(o)))) ||
+    ((target.length >= MIN_CONTAINS_LENGTH || /[^a-z]/.test(target)) &&
+      options.find((o) => containsWord.test(text(o)))) ||
+    null
+  );
 }
 
 async function fillInteractiveWidget(input, value) {
   input.focus();
-  input.click();
+  simulateClick(input); // open the list the way a real click would
+  setNativeValue(input, value); // type the search text to filter it
 
-  setNativeValue(input, value);
+  let options = await waitForOptions(input, 1000);
+  if (options.length === 0) {
+    // Standard ARIA combobox keyboard behaviour: ArrowDown opens the list.
+    pressKey(input, "ArrowDown");
+    options = await waitForOptions(input, 1000);
+  }
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
-
-  const match = findMatchingOption(value);
+  const match = pickBestOption(options, value) || findNonAriaOption(value);
 
   if (match) {
-    match.click();
+    simulateClick(match);
     return true;
   }
 
+  // Don't leave our search text behind where it looks like a real answer.
+  setNativeValue(input, "");
+  pressKey(input, "Escape");
   input.blur();
   return false;
 }
@@ -198,11 +351,26 @@ async function fillField(input, value) {
     return fillNativeSelect(input, value);
   }
 
+  // A combobox accepts any typed text as its search query, so "the input holds
+  // my text" does NOT mean an option was chosen. Always go pick the option.
+  if (isCombobox(input)) {
+    return await fillInteractiveWidget(input, value);
+  }
+
   setNativeValue(input, value);
 
   await new Promise((resolve) => setTimeout(resolve, 150));
 
   if (input.value === value) {
+    return true;
+  }
+
+  // Masked inputs reformat what we typed (phone "5551234567" becomes
+  // "(555) 123-4567", dates gain slashes). The value is different but it's
+  // there, so the fill worked — don't hand it to the widget path, which would
+  // clear it on failure. Only an input that rejected our text entirely is
+  // treated as a possible non-ARIA widget.
+  if (input.value.trim() !== "") {
     return true;
   }
 
@@ -268,6 +436,7 @@ function scanAndReportFields() {
     .filter(isFillableField)
     .map((input, index) => {
       const associatedLabel = getAssociatedLabel(input);
+      const selectOptions = getSelectOptions(input);
       const nearbyText = getNearbyText(input);
       return {
         index,
@@ -279,6 +448,15 @@ function scanAndReportFields() {
         ariaLabel: input.getAttribute("aria-label") || null,
         associatedLabel,
         nearbyText,
+        groupContext: getGroupContext(input),
+        // Long lists (schools, countries) would cost thousands of tokens, so
+        // only send the list when it's short; optionCount still tells the model
+        // it's a dropdown, and fillNativeSelect() matches its free-text answer.
+        options:
+          selectOptions && selectOptions.length <= MAX_SELECT_OPTIONS
+            ? selectOptions
+            : null,
+        optionCount: selectOptions ? selectOptions.length : null,
         isLikelyEeo: isLikelyEeoField(associatedLabel || nearbyText),
       };
     });

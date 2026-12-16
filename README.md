@@ -5,13 +5,14 @@
 The goal of this project is to have a bot that helps me apply to jobs quicker using AI to fill in all of the gaps in the form but also have the user be involved to avoid TOS problems. Currently in progress, works halfway but not the way that I am happy with yet!
 
 #### Known problems / To Dos
-* Does not work well with dropdowns with pre existing values
+* ~~Does not work well with dropdowns with pre existing values~~
 * Need to make sure that sonnet has all of the context necessary to fill out these open ended questions.
 * No auth currently
 * UI for managing profile needs a complete overhaul, barebones right now to just get all the pieces working (includes the extension)
 * Still no EEO handling
 * Deal with greenhouse intergration button
 * Deal with parse time after resume has been uploaded because there may be some times that the resume being parsed fills in some fields automattically
+* Combobox dropdowns with several options starting with the same short answer (e.g. "Yes, I am authorized" vs "Yes, but I need sponsorship") pick the shortest match instead of leaving it blank for review
 
 
 ## How to run locally
@@ -43,6 +44,9 @@ ANTHROPIC_API_KEY=your-anthropic-key
 GOOGLEGENAI_API_KEY=your-gemini-key
 # false = return mock data and make no paid LLM calls
 USE_LLM_API=false
+# also needs USE_LLM_API=true; gates the Sonnet screener-answer route
+# (the most expensive call), so field mapping can run for real while answers stay mock
+USE_SONNET=false
 ```
 
 Set up the database tables:

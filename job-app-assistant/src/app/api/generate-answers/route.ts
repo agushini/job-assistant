@@ -9,7 +9,10 @@ import {
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 
-const useRealApi = process.env.USE_LLM_API === "true";
+// USE_LLM_API is the master switch; USE_SONNET additionally gates this route,
+// since Sonnet answers are the most expensive call in the app.
+const useRealApi =
+  process.env.USE_LLM_API === "true" && process.env.USE_SONNET === "true";
 
 export async function POST(req: Request) {
   const { jobDescription, fields } = await req.json();
