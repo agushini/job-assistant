@@ -12,6 +12,7 @@ The goal of this project is to have a bot that helps me apply to jobs quicker us
 * Still no EEO handling
 * Deal with greenhouse intergration button
 * Deal with parse time after resume has been uploaded because there may be some times that the resume being parsed fills in some fields automattically
+* Combobox dropdowns with several options starting with the same short answer (e.g. "Yes, I am authorized" vs "Yes, but I need sponsorship") pick the shortest match instead of leaving it blank for review
 
 
 ## How to run locally
