@@ -429,11 +429,64 @@ function fieldSignature(fieldData) {
   return `${fieldData.id || ""}|${fieldData.name || ""}|${fieldData.associatedLabel || ""}`;
 }
 
-function scanAndReportFields() {
-  const allInputsOnPage = document.querySelectorAll("input, textarea, select");
+// Custom dropdowns (react-select etc.) only put their options in the DOM while
+// open, so open the list, read it, and close it again.
+async function readComboboxOptions(input) {
+  const previouslyFocused = document.activeElement;
 
-  const allFields = Array.from(allInputsOnPage)
-    .filter(isFillableField)
+  input.focus({ preventScroll: true });
+  simulateClick(input);
+  let options = await waitForOptions(input, 300);
+  if (options.length === 0) {
+    pressKey(input, "ArrowDown");
+    options = await waitForOptions(input, 300);
+  }
+  const texts = options.map((o) => o.textContent.trim()).filter(Boolean);
+
+  // Blur closes react-select, MUI and Headless UI lists. Escape bubbles up and
+  // can close a modal holding the whole form, so it's only a fallback.
+  input.blur();
+  await wait(50);
+  if (getVisibleOptions(input).length > 0) pressKey(input, "Escape");
+
+  // Give focus back so a rescan never pulls the cursor out of a field being typed in.
+  if (previouslyFocused && previouslyFocused !== document.body) {
+    previouslyFocused.focus({ preventScroll: true });
+  }
+
+  // Dropdowns that load options as you type (e.g. location search) show none here.
+  // Duplicates are dropped, so optionCount can undercount (many "+1" country codes).
+  if (texts.length === 0) return null;
+  return [...new Set(texts)];
+}
+
+// A debounce timer set before the observer was paused can still fire mid-scan.
+// This guard stops a second scan from overlapping; it runs after instead.
+let scanInProgress = false;
+let rescanRequested = false;
+
+async function scanAndReportFields() {
+  if (scanInProgress) {
+    rescanRequested = true;
+    return;
+  }
+  scanInProgress = true;
+  try {
+    await scanAndReportFieldsOnce();
+  } finally {
+    scanInProgress = false;
+  }
+  if (rescanRequested) {
+    rescanRequested = false;
+    scanAndReportFields().catch(console.error);
+  }
+}
+
+async function scanAndReportFieldsOnce() {
+  const allInputsOnPage = document.querySelectorAll("input, textarea, select");
+  const fillableInputs = Array.from(allInputsOnPage).filter(isFillableField);
+
+  const allFields = fillableInputs
     .map((input, index) => {
       const associatedLabel = getAssociatedLabel(input);
       const selectOptions = getSelectOptions(input);
@@ -476,6 +529,26 @@ function scanAndReportFields() {
 
   newFields.forEach((f) => alreadyRequestedFields.add(fieldSignature(f)));
 
+  // One at a time, so only one list is ever open. Only new fields are opened,
+  // so a rescan doesn't reopen them. EEO fields skip the mapping call anyway.
+  // The observer is paused so our own open/close doesn't trigger a rescan.
+  observer.disconnect();
+  console.time("readComboboxOptions");
+  try {
+    for (const field of newFields) {
+      const input = fillableInputs[field.index];
+      if (field.tag === "SELECT" || field.isLikelyEeo || !isCombobox(input)) continue;
+
+      const comboOptions = await readComboboxOptions(input);
+      if (!comboOptions) continue;
+      field.optionCount = comboOptions.length;
+      field.options = comboOptions.length <= MAX_SELECT_OPTIONS ? comboOptions : null;
+    }
+  } finally {
+    console.timeEnd("readComboboxOptions");
+    observer.observe(document.body, OBSERVER_OPTIONS);
+  }
+
   // Only include the JD in the payload the FIRST time we send it —
   // the backend can hold onto it from there (see note below).
   const payload = {
@@ -495,24 +568,23 @@ function scanAndReportFields() {
   });
 }
 
-// Run once immediately, in case the page is already fully rendered
-scanAndReportFields();
-
 // --- Watch for dynamically-added content (tabs, multi-step forms, etc.) ---
 
 let debounceTimer = null;
+const OBSERVER_OPTIONS = { childList: true, subtree: true };
 
 const observer = new MutationObserver(() => {
   clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
-    scanAndReportFields();
+    scanAndReportFields().catch(console.error);
   }, 500);
 });
 
-observer.observe(document.body, {
-  childList: true,
-  subtree: true,
-});
+observer.observe(document.body, OBSERVER_OPTIONS);
+
+// Run once immediately, in case the page is already fully rendered. This must
+// come after `observer` is declared, since the scan pauses it.
+scanAndReportFields().catch(console.error);
 
 // --- Fill listener ---
 

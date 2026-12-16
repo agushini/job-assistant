@@ -4,17 +4,6 @@
 
 The goal of this project is to have a bot that helps me apply to jobs quicker using AI to fill in all of the gaps in the form but also have the user be involved to avoid TOS problems. Currently in progress, works halfway but not the way that I am happy with yet!
 
-#### Known problems / To Dos
-* ~~Does not work well with dropdowns with pre existing values~~
-* Need to make sure that sonnet has all of the context necessary to fill out these open ended questions.
-* No auth currently
-* UI for managing profile needs a complete overhaul, barebones right now to just get all the pieces working (includes the extension)
-* Still no EEO handling
-* Deal with greenhouse intergration button
-* Deal with parse time after resume has been uploaded because there may be some times that the resume being parsed fills in some fields automattically
-* Combobox dropdowns with several options starting with the same short answer (e.g. "Yes, I am authorized" vs "Yes, but I need sponsorship") pick the shortest match instead of leaving it blank for review
-
-
 ## How to run locally
 
 The project has two parts that run together:
@@ -98,3 +87,14 @@ The extension logs to two different consoles:
 - `Failed to fetch` in the service worker console: the dev server isn't running at `http://localhost:3000`
 - Nothing happens on a job page: check that the URL matches a site in `manifest.json` `content_scripts.matches`, and reload the extension
 - Answers look generic or canned: `USE_LLM_API` is `false`, so the API routes return mock data instead of calling the LLMs
+
+#### Known problems / To Dos
+* ~~Does not work well with dropdowns with pre existing values~~
+* Need to make sure that sonnet has all of the context necessary to fill out these open ended questions.
+* No auth currently
+* UI for managing profile needs a complete overhaul, barebones right now to just get all the pieces working (includes the extension)
+* Still no EEO handling
+* Deal with greenhouse intergration button
+* Deal with parse time after resume has been uploaded because there may be some times that the resume being parsed fills in some fields automattically
+* Combobox dropdowns with several options starting with the same short answer (e.g. "Yes, I am authorized" vs "Yes, but I need sponsorship") pick the shortest match instead of leaving it blank for review
+* Dropdowns and combo boxes don't currently get a confidence highlight when filled
