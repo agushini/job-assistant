@@ -1,2 +1,7 @@
 # Git runs hooks from the repo root, but package.json and the ESLint config live here
 cd job-app-assistant && npx lint-staged
+
+# The extension has no package.json, so lint-staged can't see it; lint it (two files, fast) when its JS is staged
+if git diff --cached --name-only | grep -q '^chrome-extension/.*\.js$'; then
+  npm run -s lint:extension
+fi

@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "prepare": "cd .. && husky job-app-assistant/.husky || exit 0"
+    "prepare": "cd .. && husky job-app-assistant/.husky || exit 0",
+    "lint:extension": "cd .. && eslint --max-warnings=0 -c job-app-assistant/eslint.extension.config.mjs chrome-extension"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
