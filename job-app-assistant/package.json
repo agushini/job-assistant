@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "prepare": "cd .. && husky job-app-assistant/.husky"
+    "prepare": "cd .. && husky job-app-assistant/.husky || true"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
@@ -35,6 +35,9 @@
     "typescript": "^5"
   },
   "lint-staged": {
-    "*.{js,jsx,mjs,ts,tsx}": "eslint --max-warnings=0"
+    "*.{js,jsx,mjs,ts,tsx}": "eslint --max-warnings=0 --no-warn-ignored"
+  },
+  "engines": {
+    "node": ">=22.22.1"
   }
 }
