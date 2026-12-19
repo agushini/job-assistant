@@ -335,8 +335,9 @@ function getChoiceQuestion(unit) {
 // Below this size an element is a hidden stand-in (opacity 0, 1px, clipped),
 // not something a person can see an outline on.
 const MIN_VISIBLE_SIZE = 4;
-// How far up to look for a combobox's styled box before giving up.
-const MAX_WRAPPER_DEPTH = 5;
+// How far up to look for the styled box. react-select nests its input 6 levels
+// deep; the real stop is reaching another field or label, this is a safety net.
+const MAX_WRAPPER_DEPTH = 8;
 
 // opacity 0 counts as hidden: it hides the element's own outline too.
 function isOnScreen(el) {
@@ -348,15 +349,35 @@ function isOnScreen(el) {
   );
 }
 
-// "Draws the box" = has a visible border or shadow; that's the shape people see.
-function drawsBox(el) {
-  const style = window.getComputedStyle(el);
-  const hasBorder = ["Top", "Right", "Bottom", "Left"].some(
+const isTransparent = (color) =>
+  color === "transparent" || /rgba\(.*,\s*0\)$/.test(color);
+
+function hasVisibleBorder(style) {
+  return ["Top", "Right", "Bottom", "Left"].some(
     (side) =>
       parseFloat(style[`border${side}Width`]) > 0 &&
-      style[`border${side}Style`] !== "none",
+      style[`border${side}Style`] !== "none" &&
+      !isTransparent(style[`border${side}Color`]),
   );
-  return hasBorder || style.boxShadow !== "none";
+}
+
+// "Draws the box" = the shape people see as the field. Sites draw it with a
+// border, an outline (Greenhouse's inset-label inputs), a shadow, or a pseudo-element.
+function drawsBox(el) {
+  const style = window.getComputedStyle(el);
+  // Our own highlight is an outline too; don't mistake it for the site's box on refill.
+  const hasOutline =
+    !el.hasAttribute("data-jaa-confidence") &&
+    parseFloat(style.outlineWidth) > 0 &&
+    style.outlineStyle !== "none" &&
+    !isTransparent(style.outlineColor);
+  return (
+    hasVisibleBorder(style) ||
+    hasOutline ||
+    style.boxShadow !== "none" ||
+    hasVisibleBorder(window.getComputedStyle(el, "::before")) ||
+    hasVisibleBorder(window.getComputedStyle(el, "::after"))
+  );
 }
 
 // Custom dropdowns layer a styled box over a small or hidden real input, so an
@@ -374,25 +395,34 @@ function getVisibleControl(el) {
     if (sibling) return sibling;
   }
 
-  if (isCombobox(el) || !isOnScreen(el)) {
-    // Fallback when no wrapper draws a border (some themes use a background
-    // instead): the outermost wrapper that still holds only this control.
-    let widestWrapper = null;
-    let node = el.parentElement;
-    for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
-      // Stop before a wrapper that also holds a label or another field: that's
-      // the form row, and outlining it would mark more than this one control.
-      // Count only fillable fields: react-select keeps a hidden <input> nearby.
-      const fieldCount = Array.from(node.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField).length;
-      if (node.querySelector("label") || fieldCount > 1) break;
-      if (isOnScreen(node)) {
-        if (drawsBox(node)) return node;
-        widestWrapper = node;
-      }
-      node = node.parentElement;
+  // A field that visibly draws its own box (Ashby's combobox input) is the target.
+  const onScreen = isOnScreen(el);
+  if (onScreen && drawsBox(el)) return el;
+
+  const isHiddenBehindBox = isCombobox(el) || !onScreen;
+  // Inset-label designs put the border on a wrapper around label + borderless input.
+  const ownLabel = getLabelElement(el);
+  // Fallback when no wrapper draws a border (some themes use a background
+  // instead): the outermost wrapper that still holds only this control.
+  let widestWrapper = null;
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
+    // Stop at a wrapper holding another field or someone else's label: that's
+    // the form, and outlining it would mark more than this one control.
+    // Count only fillable fields: react-select keeps a hidden <input> nearby.
+    const fieldCount = Array.from(node.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField).length;
+    const labels = Array.from(node.querySelectorAll("label"));
+    if (fieldCount > 1 || labels.some((l) => l !== ownLabel)) break;
+    if (isOnScreen(node)) {
+      if (drawsBox(node)) return node;
+      // The fallback never takes in the label: without a border, a wrapper
+      // around label + input is just the form row.
+      if (labels.length === 0) widestWrapper = node;
     }
-    if (widestWrapper) return widestWrapper;
+    node = node.parentElement;
   }
+  // A plain input that's visible but borderless keeps its own outline.
+  if (isHiddenBehindBox && widestWrapper) return widestWrapper;
   return el;
 }
 
