@@ -114,7 +114,8 @@ async function mapWithGemini(promptText: string) {
     const next = GEMINI_MODELS[i + 1] ? `trying ${GEMINI_MODELS[i + 1]}` : "no Gemini models left";
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const remainingMs = deadline - performance.now();
+      // performance.now() has fractional ms, but AbortSignal.timeout() only accepts integers
+      const remainingMs = Math.floor(deadline - performance.now());
       if (remainingMs <= 0) {
         console.warn("Gemini time budget used up, no Gemini models left");
         return null;
