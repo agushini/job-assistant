@@ -9,6 +9,7 @@ import {
 import { eq, desc } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
 import { ApiError, GoogleGenAI } from "@google/genai";
+import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -73,12 +74,15 @@ const geminiMappingSchema = {
 // so a demand spike or daily limit on one often doesn't affect the next.
 const GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
 const GEMINI_RETRY_DELAY_MS = 1500;
+// Caps the whole Gemini chain, so slow models fail over instead of stacking waits
+const GEMINI_TOTAL_BUDGET_MS = 30_000;
 
-async function callGemini(model: string, promptText: string) {
+async function callGemini(model: string, promptText: string, timeoutMs: number) {
   const response = await googleGenAi.models.generateContent({
     model,
     contents: promptText,
     config: {
+      abortSignal: AbortSignal.timeout(timeoutMs),
       maxOutputTokens: 4000,
       // Use 'any' cast to bypass strict SDK internal enum requirements
       tools: [{ functionDeclarations: [geminiMappingSchema as any] }],
@@ -91,30 +95,51 @@ async function callGemini(model: string, promptText: string) {
     },
   });
 
-  const functionCall = response.functionCalls?.[0];
-  if (!functionCall?.args) {
-    throw new Error(`${model} did not return valid function arguments.`);
+  // Log before validating: a malformed reply is still a billed call
+  logGeminiUsage("map-fields", model, response);
+
+  // Throwing on a missing array lets the chain try the next model instead of returning nothing
+  const args = response.functionCalls?.[0]?.args as { mappings?: unknown } | undefined;
+  if (!Array.isArray(args?.mappings)) {
+    throw new Error(`${model} did not return a mappings array.`);
   }
-  // Cast as unknown first to satisfy TS object casting rules
-  return functionCall.args as unknown as { mappings: any[] };
+  return { mappings: args.mappings as any[] };
 }
 
-// Returns null only when every Gemini model has failed.
+// Returns null only when every Gemini model has failed or the time budget ran out.
 async function mapWithGemini(promptText: string) {
-  for (const model of GEMINI_MODELS) {
+  const deadline = performance.now() + GEMINI_TOTAL_BUDGET_MS;
+
+  for (const [i, model] of GEMINI_MODELS.entries()) {
+    const next = GEMINI_MODELS[i + 1] ? `trying ${GEMINI_MODELS[i + 1]}` : "no Gemini models left";
+
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const remainingMs = deadline - performance.now();
+      if (remainingMs <= 0) {
+        console.warn("Gemini time budget used up, no Gemini models left");
+        return null;
+      }
+
       try {
-        return { result: await callGemini(model, promptText), model };
+        return { result: await callGemini(model, promptText, remainingMs), model };
       } catch (error) {
-        // 5xx (e.g. 503 high demand) is usually brief, so one retry is worth it.
-        // 429 means quota used up, which a retry won't fix, so move to the next model.
-        const isTransient = error instanceof ApiError && error.status >= 500;
-        if (!isTransient || attempt === 2) {
-          console.warn(`${model} failed, trying next model:`, error);
-          break;
+        const status = error instanceof ApiError ? error.status : undefined;
+        // 5xx (demand spike) and 429 (often a per-minute limit) usually clear within seconds, so retry once.
+        // Anything else (timeout, bad reply, 404) won't fix itself, so move on.
+        const isTransient = status !== undefined && (status >= 500 || status === 429);
+
+        if (isTransient && attempt === 1) {
+          console.warn(`${model} returned ${status}, retrying once`);
+          await new Promise((resolve) => setTimeout(resolve, GEMINI_RETRY_DELAY_MS));
+          continue;
         }
-        console.warn(`${model} returned ${(error as ApiError).status}, retrying once`);
-        await new Promise((resolve) => setTimeout(resolve, GEMINI_RETRY_DELAY_MS));
+        if (status === 404 || status === 400) {
+          // Usually a wrong or retired model id, which would silently disable this backup
+          console.error(`${model} returned ${status}; check the model id in GEMINI_MODELS. ${next}`, error);
+        } else {
+          console.warn(`${model} failed, ${next}:`, error);
+        }
+        break;
       }
     }
   }
@@ -306,13 +331,24 @@ export async function POST(req: NextRequest) {
     } else {
       // --- 2. Paid fallback: Anthropic Claude ---
       providerUsed = "claude-haiku-4-5-20251001";
-      const messageAnthropic = await anthropic.messages.create({
-        model: "claude-haiku-4-5-20251001",
-        max_tokens: 4000,
-        tools: [anthropicMappingSchema],
-        tool_choice: { type: "tool", name: "map_fields" },
-        messages: [{ role: "user", content: promptText }],
-      });
+      let messageAnthropic: Anthropic.Message;
+      try {
+        messageAnthropic = await anthropic.messages.create({
+          model: "claude-haiku-4-5-20251001",
+          max_tokens: 4000,
+          tools: [anthropicMappingSchema],
+          tool_choice: { type: "tool", name: "map_fields" },
+          messages: [{ role: "user", content: promptText }],
+        });
+      } catch (claudeError) {
+        // Name both providers so a double outage isn't mistaken for a bug in this route
+        console.error("Claude fallback also failed:", claudeError);
+        return NextResponse.json(
+          { error: "Gemini and Claude fallback both failed" },
+          { status: 502 }
+        );
+      }
+      logAnthropicUsage("map-fields", messageAnthropic);
 
       // Use a type predicate to narrow block to ToolUseBlock
       const toolUseBlock = messageAnthropic.content.find(

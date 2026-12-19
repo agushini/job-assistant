@@ -9,6 +9,7 @@ import {
   supplementalQa,
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
+import { logAnthropicUsage } from "@/lib/llm-usage";
 
 // USE_LLM_API is the master switch; USE_SONNET additionally gates this route,
 // since Sonnet answers are the most expensive call in the app.
@@ -118,6 +119,15 @@ ${jobDescription || "(not captured)"}
     ],
   });
 
+  logAnthropicUsage("generate-answers", response);
+
   const toolUseBlock = response.content.find((b) => b.type === "tool_use");
-  return Response.json(toolUseBlock?.input as { answers: any[] });
+  // e.g. hitting max_tokens mid tool call; a clear error beats an empty body the extension can't parse
+  if (!toolUseBlock) {
+    return Response.json(
+      { error: `Sonnet returned no answers (stop: ${response.stop_reason})` },
+      { status: 502 }
+    );
+  }
+  return Response.json(toolUseBlock.input as { answers: any[] });
 }
