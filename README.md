@@ -100,4 +100,4 @@ The extension logs to two different consoles:
 * Deal with greenhouse intergration button
 * Deal with parse time after resume has been uploaded because there may be some times that the resume being parsed fills in some fields automattically
 * Combobox dropdowns with several options starting with the same short answer (e.g. "Yes, I am authorized" vs "Yes, but I need sponsorship") pick the shortest match instead of leaving it blank for review
-* Dropdowns and combo boxes don't currently get a confidence highlight when filled
+* ~~Dropdowns and combo boxes don't currently get a confidence highlight when filled~~

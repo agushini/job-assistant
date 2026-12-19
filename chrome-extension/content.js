@@ -332,9 +332,73 @@ function getChoiceQuestion(unit) {
   return getNearbyText(getCommonAncestor(unit.controls));
 }
 
+// Below this size an element is a hidden stand-in (opacity 0, 1px, clipped),
+// not something a person can see an outline on.
+const MIN_VISIBLE_SIZE = 4;
+// How far up to look for a combobox's styled box before giving up.
+const MAX_WRAPPER_DEPTH = 5;
+
+// opacity 0 counts as hidden: it hides the element's own outline too.
+function isOnScreen(el) {
+  const rect = el.getBoundingClientRect();
+  return (
+    rect.width >= MIN_VISIBLE_SIZE &&
+    rect.height >= MIN_VISIBLE_SIZE &&
+    window.getComputedStyle(el).opacity !== "0"
+  );
+}
+
+// "Draws the box" = has a visible border or shadow; that's the shape people see.
+function drawsBox(el) {
+  const style = window.getComputedStyle(el);
+  const hasBorder = ["Top", "Right", "Bottom", "Left"].some(
+    (side) =>
+      parseFloat(style[`border${side}Width`]) > 0 &&
+      style[`border${side}Style`] !== "none",
+  );
+  return hasBorder || style.boxShadow !== "none";
+}
+
+// Custom dropdowns layer a styled box over a small or hidden real input, so an
+// outline on the input itself is clipped or invisible. Find the box instead.
+function getVisibleControl(el) {
+  // ARIA 1.0 pattern: the wrapper, not the inner textbox, has role="combobox".
+  const comboWrapper = el.parentElement?.closest('[role="combobox"]');
+  if (comboWrapper && isOnScreen(comboWrapper)) return comboWrapper;
+
+  // A styled <select> replacement is usually the hidden select's sibling.
+  if (el.tagName === "SELECT" && !isOnScreen(el)) {
+    const sibling = Array.from(el.parentElement?.children || []).find(
+      (s) => s !== el && isVisible(s) && isOnScreen(s),
+    );
+    if (sibling) return sibling;
+  }
+
+  if (isCombobox(el) || !isOnScreen(el)) {
+    // Fallback when no wrapper draws a border (some themes use a background
+    // instead): the outermost wrapper that still holds only this control.
+    let widestWrapper = null;
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
+      // Stop before a wrapper that also holds a label or another field: that's
+      // the form row, and outlining it would mark more than this one control.
+      // Count only fillable fields: react-select keeps a hidden <input> nearby.
+      const fieldCount = Array.from(node.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField).length;
+      if (node.querySelector("label") || fieldCount > 1) break;
+      if (isOnScreen(node)) {
+        if (drawsBox(node)) return node;
+        widestWrapper = node;
+      }
+      node = node.parentElement;
+    }
+    if (widestWrapper) return widestWrapper;
+  }
+  return el;
+}
+
 // Outline the whole group, not each tiny (often hidden) radio.
 function getHighlightTarget(unit) {
-  if (!unit.controls) return unit.el;
+  if (!unit.controls) return getVisibleControl(unit.el);
   if (isLoneToggle(unit)) {
     const control = unit.controls[0];
     return (control.tagName === "INPUT" && getLabelElement(control)) || control;
