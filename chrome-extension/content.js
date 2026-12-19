@@ -25,7 +25,30 @@ document.head.appendChild(styleTag);
 
 // --- Label/context detection helpers ---
 
+// A group container is often square while its children draw a rounded shape
+// (Ashby's Yes/No toggle). Outlines follow border-radius, so borrow the
+// children's outer corners. Skipped if the container paints anything itself,
+// since rounding it would change how the site looks.
+function borrowCornerRadius(target) {
+  const style = window.getComputedStyle(target);
+  if (style.borderRadius !== "0px" || drawsBox(target) || !isTransparent(style.backgroundColor)) return;
+
+  const shapes = Array.from(target.children).filter(isOnScreen);
+  if (shapes.length === 0) return;
+  const first = window.getComputedStyle(shapes[0]);
+  const last = window.getComputedStyle(shapes[shapes.length - 1]);
+  const corners = [
+    first.borderTopLeftRadius,
+    last.borderTopRightRadius,
+    last.borderBottomRightRadius,
+    first.borderBottomLeftRadius,
+  ];
+  if (corners.every((c) => parseFloat(c) === 0)) return;
+  target.style.borderRadius = corners.join(" ");
+}
+
 function highlightField(input, confidence) {
+  borrowCornerRadius(input);
   const tokenMap = {
     high: 'var(--jaa-confidence-high)',
     medium: 'var(--jaa-confidence-medium)',
