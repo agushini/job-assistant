@@ -8,7 +8,7 @@ import {
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
-import { GoogleGenAI } from "@google/genai";
+import { ApiError, GoogleGenAI } from "@google/genai";
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -68,6 +68,58 @@ const geminiMappingSchema = {
   description: "Map form fields to profile data values",
   parameters: mappingParameters,
 };
+
+// Free-tier models, tried in order. Each model has its own capacity and quota,
+// so a demand spike or daily limit on one often doesn't affect the next.
+const GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
+const GEMINI_RETRY_DELAY_MS = 1500;
+
+async function callGemini(model: string, promptText: string) {
+  const response = await googleGenAi.models.generateContent({
+    model,
+    contents: promptText,
+    config: {
+      maxOutputTokens: 4000,
+      // Use 'any' cast to bypass strict SDK internal enum requirements
+      tools: [{ functionDeclarations: [geminiMappingSchema as any] }],
+      toolConfig: {
+        functionCallingConfig: {
+          mode: "ANY" as any, // Cast to any to satisfy TS Enum requirement
+          allowedFunctionNames: ["map_fields"],
+        },
+      },
+    },
+  });
+
+  const functionCall = response.functionCalls?.[0];
+  if (!functionCall?.args) {
+    throw new Error(`${model} did not return valid function arguments.`);
+  }
+  // Cast as unknown first to satisfy TS object casting rules
+  return functionCall.args as unknown as { mappings: any[] };
+}
+
+// Returns null only when every Gemini model has failed.
+async function mapWithGemini(promptText: string) {
+  for (const model of GEMINI_MODELS) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return { result: await callGemini(model, promptText), model };
+      } catch (error) {
+        // 5xx (e.g. 503 high demand) is usually brief, so one retry is worth it.
+        // 429 means quota used up, which a retry won't fix, so move to the next model.
+        const isTransient = error instanceof ApiError && error.status >= 500;
+        if (!isTransient || attempt === 2) {
+          console.warn(`${model} failed, trying next model:`, error);
+          break;
+        }
+        console.warn(`${model} returned ${(error as ApiError).status}, retrying once`);
+        await new Promise((resolve) => setTimeout(resolve, GEMINI_RETRY_DELAY_MS));
+      }
+    }
+  }
+  return null;
+}
 
 const buildMappingPrompt = (profileContext: any, fillableFields: any) => `
 Here is a candidate's profile data:
@@ -238,38 +290,22 @@ export async function POST(req: NextRequest) {
     const promptText = buildMappingPrompt(profileContext, fillableFields);
 
     let result: { mappings: any[] } | null = null;
-    let providerUsed = "gemini";
+    let providerUsed = "";
 
-    // --- 1. Primary Attempt: Google Gemini ---
-    try {
-      const messageGemini = await googleGenAi.models.generateContent({
-        model: "gemini-3.6-flash",
-        contents: promptText,
-        config: {
-          maxOutputTokens: 4000,
-          // Use 'any' cast to bypass strict SDK internal enum requirements
-          tools: [{ functionDeclarations: [geminiMappingSchema as any] }],
-          toolConfig: {
-            functionCallingConfig: {
-              mode: "ANY" as any, // Cast to any to satisfy TS Enum requirement
-              allowedFunctionNames: ["map_fields"],
-            },
-          },
-        },
-      });
-
-      const functionCall = messageGemini.functionCalls?.[0];
-      if (functionCall?.args) {
-        // Cast as unknown first to satisfy TS object casting rules
-        result = functionCall.args as unknown as { mappings: any[] };
-      } else {
-        throw new Error("Gemini did not return valid function arguments.");
-      }
-    } catch (geminiError) {
-      console.warn("Gemini call failed or out of credits, falling back to Claude:", geminiError);
-
-      // --- 2. Fallback Attempt: Anthropic Claude ---
-      providerUsed = "claude";
+    // --- 1. Free Gemini models first, in order ---
+    const gemini = await mapWithGemini(promptText);
+    if (gemini) {
+      result = gemini.result;
+      providerUsed = gemini.model;
+    } else if (process.env.USE_CLAUDE_FALLBACK !== "true") {
+      // Haiku is paid, so in development an outage should be visible rather than quietly billed
+      return NextResponse.json(
+        { error: "All Gemini models unavailable and USE_CLAUDE_FALLBACK is off" },
+        { status: 503 }
+      );
+    } else {
+      // --- 2. Paid fallback: Anthropic Claude ---
+      providerUsed = "claude-haiku-4-5-20251001";
       const messageAnthropic = await anthropic.messages.create({
         model: "claude-haiku-4-5-20251001",
         max_tokens: 4000,

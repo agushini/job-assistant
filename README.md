@@ -36,6 +36,9 @@ USE_LLM_API=false
 # also needs USE_LLM_API=true; gates the Sonnet screener-answer route
 # (the most expensive call), so field mapping can run for real while answers stay mock
 USE_SONNET=false
+# true = if every free Gemini model fails, map fields with paid Claude Haiku;
+# false = return a 503 error instead (keeps development free)
+USE_CLAUDE_FALLBACK=false
 ```
 
 Set up the database tables:
