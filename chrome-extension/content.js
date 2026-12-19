@@ -384,8 +384,27 @@ function hasVisibleBorder(style) {
   );
 }
 
+// The first non-transparent background behind an element: what a person sees around it.
+function getBackdropColor(el) {
+  for (let node = el; node; node = node.parentElement) {
+    const color = window.getComputedStyle(node).backgroundColor;
+    if (!isTransparent(color)) return color;
+  }
+  return "rgb(255, 255, 255)"; // browsers paint the page white by default
+}
+
+// A fill only reads as a box if it differs from its surroundings: Lever's grey
+// <select> on a lighter page does; a white input inside a white wrapper doesn't.
+function hasVisibleFill(el, style) {
+  return (
+    !isTransparent(style.backgroundColor) &&
+    style.backgroundColor !== getBackdropColor(el.parentElement)
+  );
+}
+
 // "Draws the box" = the shape people see as the field. Sites draw it with a
-// border, an outline (Greenhouse's inset-label inputs), a shadow, or a pseudo-element.
+// border, an outline (Greenhouse inset-label inputs), a shadow, a fill (Lever's
+// selects), or a pseudo-element.
 function drawsBox(el) {
   const style = window.getComputedStyle(el);
   // Our own highlight is an outline too; don't mistake it for the site's box on refill.
@@ -398,6 +417,7 @@ function drawsBox(el) {
     hasVisibleBorder(style) ||
     hasOutline ||
     style.boxShadow !== "none" ||
+    hasVisibleFill(el, style) ||
     hasVisibleBorder(window.getComputedStyle(el, "::before")) ||
     hasVisibleBorder(window.getComputedStyle(el, "::after"))
   );
