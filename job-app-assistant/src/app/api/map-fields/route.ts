@@ -146,6 +146,9 @@ async function mapWithGemini(promptText: string) {
   return null;
 }
 
+// The "type" content.js sends for a grouped choice field (see getChoiceType there)
+const CHOICE_TYPES = new Set(["radio", "checkbox", "switch", "toggle_buttons"]);
+
 const buildMappingPrompt = (profileContext: object, fillableFields: ScannedField[]) => `
 Here is a candidate's profile data:
 ${JSON.stringify(profileContext, null, 2)}
@@ -177,6 +180,12 @@ If a field includes an "options" array, you MUST return a value that exactly mat
 If a field has an "optionCount" but "options" is null, it is a dropdown whose list was too long to include (e.g. every
 university). Return the plain value as it would most likely appear in such a list (e.g. the full official school name,
 not an abbreviation), categorize it as "factual", and it will be matched against the list automatically.
+Fields with a "type" of "radio", "checkbox", "switch" or "toggle_buttons" are groups of choices: "associatedLabel" is the
+question and "options" are the choices. Pick from "options" exactly as above.
+- If "multiSelect" is true (a checkbox group), several options may apply: return every one that applies, each copied
+  exactly from "options", joined by " | " (e.g. "LinkedIn | Company website").
+- A single checkbox is sent with options ["Yes", "No"] and its statement as the label (e.g. "I agree to the privacy
+  policy"). Return "Yes" to check it or "No" to leave it unchecked.
 
 For fields categorized "subjective_rating" (self-assessment/rating-scale questions):
 - If the field includes an "options" array, you MUST select one of those exact option strings — never write free text.
@@ -242,7 +251,12 @@ export async function POST(req: NextRequest) {
         let confidence: FieldMapping["confidence"] = "low";
         const fieldCategory = "factual";
 
-        if (label.includes("first name")) {
+        if (f.options?.length && CHOICE_TYPES.has(f.type ?? "")) {
+          // A plausible pick, so radio/checkbox filling can be tested without a paid call
+          const hasYes = f.options.includes("Yes") && f.options.includes("No");
+          value = hasYes ? (label.includes("sponsor") ? "No" : "Yes") : f.options[0];
+          confidence = "medium";
+        } else if (label.includes("first name")) {
           value = "Jordan";
           confidence = "high";
         } else if (label.includes("last name")) {

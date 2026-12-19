@@ -13,6 +13,8 @@ export type ScannedField = {
   groupContext: { legend: string | null; otherLabels: string[] } | null;
   options: string[] | null;
   optionCount: number | null;
+  // True for a checkbox group, where the value may name several options joined by " | "
+  multiSelect: boolean;
   isLikelyEeo: boolean;
 };
 

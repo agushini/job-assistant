@@ -39,14 +39,16 @@ function highlightField(input, confidence) {
   input.setAttribute('data-jaa-confidence', confidence);
 }
 
+// CSS.escape because ATS ids often contain brackets, e.g. "question_123[]_4".
+function getLabelElement(input) {
+  const byFor = input.id
+    ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)
+    : null;
+  return byFor || input.closest("label");
+}
+
 function getAssociatedLabel(input) {
-  if (input.id) {
-    const label = document.querySelector(`label[for="${input.id}"]`);
-    if (label) return label.textContent.trim();
-  }
-  const parentLabel = input.closest("label");
-  if (parentLabel) return parentLabel.textContent.trim();
-  return null;
+  return getLabelElement(input)?.textContent.trim() || null;
 }
 
 function getNearbyText(input) {
@@ -168,11 +170,49 @@ function isLikelyEeoField(labelText) {
   return EEO_KEYWORDS.some((keyword) => lower.includes(keyword));
 }
 
+// --- Choice controls: radios, checkboxes and Yes/No toggle buttons ---
+
+const CHOICE_SELECTOR =
+  'input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [role="switch"]';
+const YES_NO = /^(yes|no)$/i;
+
+// Some ATSs (e.g. Ashby) render a Yes/No question as two plain <button>s with no
+// ARIA role. Requiring every sibling button to read Yes or No keeps this from
+// catching ordinary buttons like "Add another".
+function isYesNoButton(el) {
+  if (el.tagName !== "BUTTON" || el.hasAttribute("role") || !el.parentElement) return false;
+  if (!YES_NO.test(el.textContent.trim())) return false;
+  const siblings = Array.from(el.parentElement.children).filter((c) => c.tagName === "BUTTON");
+  return siblings.length >= 2 && siblings.every((b) => YES_NO.test(b.textContent.trim()));
+}
+
+function isChoiceControl(el) {
+  return el.matches(CHOICE_SELECTOR) || isYesNoButton(el);
+}
+
+// A <button> with no type attribute defaults to "submit", so clicking one inside
+// a form would send the application. Human-in-the-loop: never click those.
+function isFormSubmitButton(el) {
+  return el.tagName === "BUTTON" && el.type === "submit" && el.form !== null;
+}
+
 // --- THE SINGLE SHARED FILTER — used for both detection AND filling ---
 // This must be the ONLY place this logic is defined, so indexes always match.
 
 function isFillableField(input) {
+  if (isChoiceControl(input)) {
+    // Styled radios often hide the real input and show only its label, and ARIA
+    // radio groups set tabIndex -1 on unselected options, so the checks differ.
+    const label = input.tagName === "INPUT" ? getLabelElement(input) : null;
+    return (
+      !input.disabled &&
+      input.getAttribute("aria-hidden") !== "true" &&
+      !isFormSubmitButton(input) &&
+      (isVisible(input) || (label !== null && isVisible(label)))
+    );
+  }
   return (
+    ["INPUT", "TEXTAREA", "SELECT"].includes(input.tagName) &&
     input.type !== "hidden" &&
     input.type !== "submit" &&
     input.type !== "button" &&
@@ -181,6 +221,117 @@ function isFillableField(input) {
     input.tabIndex !== -1 &&
     isVisible(input)
   );
+}
+
+// --- Field units: what the model sees as ONE question ---
+// A unit is a single input ({ el }) or a group of choice controls
+// ({ el, controls }). Scan and fill both build this list, so fieldIndex means
+// the same thing on both sides.
+
+const FIELD_SELECTOR = `input, textarea, select, button, ${CHOICE_SELECTOR}`;
+
+function getChoiceType(control) {
+  if (control.tagName === "INPUT") return control.type; // "radio" | "checkbox"
+  return control.getAttribute("role") || "toggle_buttons";
+}
+
+// Radios that share a name are one question by definition, and so are checkboxes
+// that share one (Lever). Otherwise fall back to the fieldset/ARIA group, then
+// to the buttons' shared parent (Yes/No toggles).
+function getChoiceGroupKey(control, nameCounts) {
+  if (control.tagName === "INPUT" && control.name && nameCounts.get(control.name) > 1) {
+    return `${control.type}:${control.name}`;
+  }
+  if (isYesNoButton(control)) return control.parentElement;
+  return control.closest('fieldset, [role="radiogroup"], [role="group"]') || control;
+}
+
+function collectFieldUnits() {
+  const candidates = Array.from(document.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField);
+
+  const nameCounts = new Map();
+  for (const el of candidates) {
+    if (el.tagName === "INPUT" && isChoiceControl(el) && el.name) {
+      nameCounts.set(el.name, (nameCounts.get(el.name) || 0) + 1);
+    }
+  }
+
+  const units = [];
+  const groups = new Map();
+  for (const el of candidates) {
+    if (!isChoiceControl(el)) {
+      units.push({ el });
+      continue;
+    }
+    const key = getChoiceGroupKey(el, nameCounts);
+    let unit = groups.get(key);
+    if (!unit) {
+      // The group takes the position of its first control, keeping page order.
+      unit = { el, controls: [] };
+      groups.set(key, unit);
+      units.push(unit);
+    }
+    unit.controls.push(el);
+  }
+  return units;
+}
+
+// A single checkbox or switch is a yes/no statement ("I agree to..."), so its
+// label is the question rather than an option.
+function isLoneToggle(unit) {
+  return (
+    unit.controls.length === 1 &&
+    ["checkbox", "switch"].includes(getChoiceType(unit.controls[0]))
+  );
+}
+
+function isMultiSelect(unit) {
+  return unit.controls.length > 1 && getChoiceType(unit.controls[0]) === "checkbox";
+}
+
+function getChoiceLabel(control) {
+  if (control.tagName === "INPUT") {
+    return getAssociatedLabel(control) || control.getAttribute("aria-label") || control.value || null;
+  }
+  return control.getAttribute("aria-label") || control.textContent.trim() || null;
+}
+
+function getCommonAncestor(elements) {
+  let ancestor = elements[0].parentElement;
+  while (ancestor && !elements.every((el) => ancestor.contains(el))) {
+    ancestor = ancestor.parentElement;
+  }
+  return ancestor || document.body;
+}
+
+// The group's question, not an option's text: a <legend> or ARIA group label if
+// the site provides one, otherwise the text just above the options.
+function getChoiceQuestion(unit) {
+  if (isLoneToggle(unit)) return getChoiceLabel(unit.controls[0]);
+
+  const group = unit.controls[0].closest('fieldset, [role="radiogroup"], [role="group"]');
+  if (group && unit.controls.every((c) => group.contains(c))) {
+    const legend = group.matches("fieldset")
+      ? group.querySelector("legend")?.textContent.trim()
+      : null;
+    const labelledById = group.getAttribute("aria-labelledby")?.split(" ")[0];
+    const labelledBy = labelledById
+      ? document.getElementById(labelledById)?.textContent.trim()
+      : null;
+    const text = legend || group.getAttribute("aria-label") || labelledBy;
+    if (text) return text;
+  }
+  return getNearbyText(getCommonAncestor(unit.controls));
+}
+
+// Outline the whole group, not each tiny (often hidden) radio.
+function getHighlightTarget(unit) {
+  if (!unit.controls) return unit.el;
+  if (isLoneToggle(unit)) {
+    const control = unit.controls[0];
+    return (control.tagName === "INPUT" && getLabelElement(control)) || control;
+  }
+  return getCommonAncestor(unit.controls);
 }
 
 // --- Fill helpers ---
@@ -300,11 +451,11 @@ const MIN_CONTAINS_LENGTH = 4;
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function pickBestOption(options, value) {
+function pickBestOption(options, value, getText = (o) => o.textContent) {
   const target = value.trim().toLowerCase();
   if (!target) return null;
 
-  const text = (o) => o.textContent.trim().toLowerCase();
+  const text = (o) => getText(o).trim().toLowerCase();
   const word = escapeRegExp(target);
   const startsWithWord = new RegExp(`^${word}(?![a-z0-9])`);
   const containsWord = new RegExp(`(?<![a-z0-9])${word}(?![a-z0-9])`);
@@ -377,6 +528,63 @@ async function fillField(input, value) {
   return await fillInteractiveWidget(input, value);
 }
 
+// Plain <button> toggles often keep their state only in a class name, so there
+// is nothing we can read back; those are trusted after the click.
+function hasReadableState(control) {
+  return (
+    control.tagName === "INPUT" ||
+    control.hasAttribute("aria-checked") ||
+    control.hasAttribute("aria-pressed")
+  );
+}
+
+function isChoiceSelected(control) {
+  if (control.tagName === "INPUT") return control.checked;
+  const state = control.getAttribute("aria-checked") ?? control.getAttribute("aria-pressed");
+  return state === "true";
+}
+
+// Setting .checked changes the box, but React never hears about it, so the form
+// would submit the old value. .click() runs the browser's own toggle AND fires
+// the click event React's onChange listens to for radios and checkboxes.
+function clickChoice(control) {
+  if (isFormSubmitButton(control)) return;
+  if (control.tagName === "INPUT") control.click();
+  else simulateClick(control);
+}
+
+// Only ever turns options ON: unticking would toggle off anything the person
+// already chose, and a "No" for a lone checkbox just means leave it alone.
+async function fillChoiceGroup(unit, value) {
+  if (isLoneToggle(unit)) {
+    const control = unit.controls[0];
+    const wantOn = /^(yes|true|checked)$/i.test(value.trim());
+    if (wantOn && !isChoiceSelected(control)) clickChoice(control);
+    await wait(50);
+    return !wantOn || !hasReadableState(control) || isChoiceSelected(control);
+  }
+
+  // Checkbox groups can take several answers, sent as "A | B" (see map-fields).
+  const wanted = isMultiSelect(unit) ? value.split("|") : [value];
+  const options = unit.controls.map((control) => ({ control, label: getChoiceLabel(control) || "" }));
+  const picks = new Set(
+    wanted.map((w) => pickBestOption(options, w, (o) => o.label)).filter(Boolean),
+  );
+  if (picks.size === 0) return false;
+
+  for (const { control } of picks) {
+    if (!isChoiceSelected(control)) clickChoice(control);
+  }
+  await wait(50);
+  return Array.from(picks).every(
+    ({ control }) => !hasReadableState(control) || isChoiceSelected(control),
+  );
+}
+
+function fillUnit(unit, value) {
+  return unit.controls ? fillChoiceGroup(unit, value) : fillField(unit.el, value);
+}
+
 // --- Field scanning — only sends NEWLY discovered fields, to control cost ---
 
 const alreadyRequestedFields = new Set();
@@ -423,6 +631,61 @@ function extractJobDescription() {
   });
 
   return bestLength > 200 ? best : null;
+}
+
+// Shape mirrored by ScannedField in job-app-assistant/src/types/form-fields.ts; update both.
+function describeField(input, index) {
+  const associatedLabel = getAssociatedLabel(input);
+  const selectOptions = getSelectOptions(input);
+  const nearbyText = getNearbyText(input);
+  return {
+    index,
+    tag: input.tagName,
+    type: input.type || null,
+    name: input.name || null,
+    id: input.id || null,
+    placeholder: input.placeholder || null,
+    ariaLabel: input.getAttribute("aria-label") || null,
+    associatedLabel,
+    nearbyText,
+    groupContext: getGroupContext(input),
+    // Long lists (schools, countries) would cost thousands of tokens, so
+    // only send the list when it's short; optionCount still tells the model
+    // it's a dropdown, and fillNativeSelect() matches its free-text answer.
+    options:
+      selectOptions && selectOptions.length <= MAX_SELECT_OPTIONS
+        ? selectOptions
+        : null,
+    optionCount: selectOptions ? selectOptions.length : null,
+    multiSelect: false,
+    isLikelyEeo: isLikelyEeoField(associatedLabel || nearbyText),
+  };
+}
+
+// One field per group: the question as its label and each control as an option,
+// so the model sees "Authorized to work? [Yes, No]" instead of two fields "Yes", "No".
+function describeChoiceGroup(unit, index) {
+  const first = unit.controls[0];
+  const question = getChoiceQuestion(unit);
+  const options = isLoneToggle(unit)
+    ? ["Yes", "No"]
+    : unit.controls.map(getChoiceLabel).filter(Boolean);
+  return {
+    index,
+    tag: first.tagName,
+    type: getChoiceType(first),
+    name: first.name || null,
+    id: first.id || null,
+    placeholder: null,
+    ariaLabel: null,
+    associatedLabel: question,
+    nearbyText: null,
+    groupContext: null,
+    options: options.length <= MAX_SELECT_OPTIONS ? options : null,
+    optionCount: options.length,
+    multiSelect: isMultiSelect(unit),
+    isLikelyEeo: isLikelyEeoField(question),
+  };
 }
 
 function fieldSignature(fieldData) {
@@ -483,37 +746,10 @@ async function scanAndReportFields() {
 }
 
 async function scanAndReportFieldsOnce() {
-  const allInputsOnPage = document.querySelectorAll("input, textarea, select");
-  const fillableInputs = Array.from(allInputsOnPage).filter(isFillableField);
-
-  const allFields = fillableInputs
-    .map((input, index) => {
-      const associatedLabel = getAssociatedLabel(input);
-      const selectOptions = getSelectOptions(input);
-      const nearbyText = getNearbyText(input);
-      // Shape mirrored by ScannedField in job-app-assistant/src/types/form-fields.ts; update both.
-      return {
-        index,
-        tag: input.tagName,
-        type: input.type || null,
-        name: input.name || null,
-        id: input.id || null,
-        placeholder: input.placeholder || null,
-        ariaLabel: input.getAttribute("aria-label") || null,
-        associatedLabel,
-        nearbyText,
-        groupContext: getGroupContext(input),
-        // Long lists (schools, countries) would cost thousands of tokens, so
-        // only send the list when it's short; optionCount still tells the model
-        // it's a dropdown, and fillNativeSelect() matches its free-text answer.
-        options:
-          selectOptions && selectOptions.length <= MAX_SELECT_OPTIONS
-            ? selectOptions
-            : null,
-        optionCount: selectOptions ? selectOptions.length : null,
-        isLikelyEeo: isLikelyEeoField(associatedLabel || nearbyText),
-      };
-    });
+  const units = collectFieldUnits();
+  const allFields = units.map((unit, index) =>
+    unit.controls ? describeChoiceGroup(unit, index) : describeField(unit.el, index),
+  );
 
   const newFields = allFields.filter(
     (f) => !alreadyRequestedFields.has(fieldSignature(f)),
@@ -537,8 +773,9 @@ async function scanAndReportFieldsOnce() {
   console.time("readComboboxOptions");
   try {
     for (const field of newFields) {
-      const input = fillableInputs[field.index];
-      if (field.tag === "SELECT" || field.isLikelyEeo || !isCombobox(input)) continue;
+      const unit = units[field.index];
+      if (unit.controls || field.tag === "SELECT" || field.isLikelyEeo || !isCombobox(unit.el)) continue;
+      const input = unit.el;
 
       const comboOptions = await readComboboxOptions(input);
       if (!comboOptions) continue;
@@ -593,23 +830,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "FILL_FIELDS") {
     console.log("Received fill instructions:", message.mappings);
 
-    const allInputsNow = document.querySelectorAll("input, textarea, select");
-    const visibleInputs = Array.from(allInputsNow).filter(isFillableField);
+    // Snapshot once: a click on "Yes" can reveal follow-up fields mid-fill,
+    // and those must not shift the indexes of the fields still to fill.
+    const units = collectFieldUnits();
 
     (async () => {
       for (const mapping of message.mappings) {
-        const targetInput = visibleInputs[mapping.fieldIndex];
-        if (!targetInput) continue;
+        const unit = units[mapping.fieldIndex];
+        if (!unit) continue;
+        const highlightTarget = getHighlightTarget(unit);
 
         if (!mapping.value) {
           // Nothing filled, but still mark it so you know we looked at it
-          highlightField(targetInput, 'low');
+          highlightField(highlightTarget, 'low');
           continue;
         }
 
-        const success = await fillField(targetInput, mapping.value);
+        const success = await fillUnit(unit, mapping.value);
         if (success) {
-          highlightField(targetInput, mapping.confidence);
+          highlightField(highlightTarget, mapping.confidence);
         }
         console.log(
           `Field ${mapping.fieldIndex}: ${success ? "filled" : "FAILED"} with "${mapping.value}"`,
