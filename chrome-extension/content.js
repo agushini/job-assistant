@@ -20,24 +20,99 @@ styleTag.textContent = `
     --jaa-outline-width: 2px;
     --jaa-outline-offset: 1px;
   }
+
+  /* Highlights are rules keyed by data attributes, not inline styles, so
+     clearing one is just removing the attribute. !important beats site
+     rules like react-select's "outline: 0". */
+  [data-jaa-confidence] {
+    outline: var(--jaa-outline-width) solid var(--jaa-confidence-low) !important;
+    outline-offset: var(--jaa-outline-offset) !important;
+  }
+  [data-jaa-confidence="high"] { outline-color: var(--jaa-confidence-high) !important; }
+  [data-jaa-confidence="medium"] { outline-color: var(--jaa-confidence-medium) !important; }
 `;
 document.head.appendChild(styleTag);
 
-// --- Label/context detection helpers ---
-
-function highlightField(input, confidence) {
-  const tokenMap = {
-    high: 'var(--jaa-confidence-high)',
-    medium: 'var(--jaa-confidence-medium)',
-    low: 'var(--jaa-confidence-low)',
-  };
-
-  const color = tokenMap[confidence] || tokenMap.low;
-
-  input.style.outline = `var(--jaa-outline-width) solid ${color}`;
-  input.style.outlineOffset = 'var(--jaa-outline-offset)';
-  input.setAttribute('data-jaa-confidence', confidence);
+// Frameworks can swap out <head> after load (React hydration), taking our
+// rules and every highlight with them, so re-attach before each use.
+function ensureStyleTag() {
+  if (!styleTag.isConnected) (document.head || document.documentElement).appendChild(styleTag);
 }
+
+// --- Highlighting ---
+
+const CONFIDENCE_LEVELS = ["high", "medium", "low"];
+// Pixels of vertical misalignment still treated as "side by side".
+const SAME_ROW_TOLERANCE = 2;
+let radiusRuleCount = 0;
+// Field element -> the element we outlined for it, so a refill that picks a
+// different target (focus or layout changed) doesn't leave two outlines.
+const highlightedTargets = new WeakMap();
+
+function clearHighlight(target) {
+  target.removeAttribute("data-jaa-confidence");
+  target.removeAttribute("data-jaa-radius");
+}
+
+// A choice group's container is often square while its options draw a rounded
+// shape (Ashby's Yes/No toggle). Outlines follow border-radius, so borrow the
+// options' outer corners. Skipped when rounding would change how the site
+// looks: the container paints something, or clips its content.
+function borrowCornerRadius(target) {
+  const style = window.getComputedStyle(target);
+  const clips = style.overflowX !== "visible" || style.overflowY !== "visible";
+  if (style.borderRadius !== "0px" || clips || paintsAnything(target)) return;
+
+  const shapes = Array.from(target.children).filter(isOnScreen);
+  if (shapes.length === 0) return;
+  // "Left corners from the first, right from the last" only holds for one row;
+  // a stacked list or a question line above the options would mix shapes.
+  const top = shapes[0].getBoundingClientRect().top;
+  const oneRow = shapes.every(
+    (s) => Math.abs(s.getBoundingClientRect().top - top) <= SAME_ROW_TOLERANCE,
+  );
+  if (!oneRow) return;
+
+  const first = window.getComputedStyle(shapes[0]);
+  const last = window.getComputedStyle(shapes[shapes.length - 1]);
+  const corners = [
+    first.borderTopLeftRadius,
+    last.borderTopRightRadius,
+    last.borderBottomRightRadius,
+    first.borderBottomLeftRadius,
+  ];
+  if (corners.some((c) => parseFloat(c) === 0)) return;
+
+  // Appended as text, not insertRule: a re-attached tag is re-parsed from its
+  // text, so insertRule rules would vanish (and .sheet is null while detached).
+  const id = String(++radiusRuleCount);
+  styleTag.textContent += `\n[data-jaa-radius="${id}"] { border-radius: ${corners.join(" ")} !important; }`;
+  target.setAttribute("data-jaa-radius", id);
+}
+
+function highlightField(target, confidence) {
+  const level = CONFIDENCE_LEVELS.includes(confidence) ? confidence : "low";
+  target.setAttribute("data-jaa-confidence", level);
+}
+
+// `target` is picked before filling: a click can reveal follow-up fields that
+// would change which wrapper qualifies.
+function highlightUnit(unit, target, confidence) {
+  // Highlighting is cosmetic: a failure here must never stop the remaining fills.
+  try {
+    ensureStyleTag();
+    const previous = highlightedTargets.get(unit.el);
+    if (previous && previous !== target) clearHighlight(previous);
+    highlightedTargets.set(unit.el, target);
+
+    if (unit.controls && !isLoneToggle(unit)) borrowCornerRadius(target);
+    highlightField(target, confidence);
+  } catch (error) {
+    console.error("Job Application Assistant: highlight failed", error);
+  }
+}
+
+// --- Label/context detection helpers ---
 
 // CSS.escape because ATS ids often contain brackets, e.g. "question_123[]_4".
 function getLabelElement(input) {
@@ -332,9 +407,160 @@ function getChoiceQuestion(unit) {
   return getNearbyText(getCommonAncestor(unit.controls));
 }
 
+// Below this size an element is a hidden stand-in (opacity 0, 1px, clipped),
+// not something a person can see an outline on.
+const MIN_VISIBLE_SIZE = 4;
+// Shorter than this, a wrapper is an inner piece (react-select's search span), not the control.
+const MIN_CONTROL_HEIGHT = 28;
+// Growing past this width (vs. the first control-sized wrapper) means page layout, not the control.
+const MAX_CONTROL_GROWTH = 1.5;
+// Pixels two wrappers' heights may differ and still be "the same box".
+const SAME_HEIGHT_TOLERANCE = 2;
+// Safety net for the walk up; the real stop is reaching another field or label.
+const MAX_WRAPPER_DEPTH = 8;
+
+// Known ATS markup where the box a person sees isn't the field itself. Checked
+// before any guessing, because cards, rows and help text share the same paint.
+const KNOWN_FIELD_BOXES = {
+  "greenhouse.io": [
+    ".input-wrapper", // text field with the label inset in the box
+    ".select__container", // react-select dropdown with the label inset in the box
+  ],
+};
+
+function getKnownFieldBoxSelectors() {
+  const host = window.location.hostname;
+  const entry = Object.entries(KNOWN_FIELD_BOXES).find(
+    ([domain]) => host === domain || host.endsWith(`.${domain}`),
+  );
+  return entry ? entry[1] : [];
+}
+
+// opacity 0 counts as hidden: it hides the element's own outline too.
+function isOnScreen(el) {
+  const rect = el.getBoundingClientRect();
+  return (
+    rect.width >= MIN_VISIBLE_SIZE &&
+    rect.height >= MIN_VISIBLE_SIZE &&
+    window.getComputedStyle(el).opacity !== "0"
+  );
+}
+
+// Alpha 0 in either syntax: legacy "rgba(r, g, b, 0)" or modern "oklch(… / 0)".
+// The "rgba" prefix matters: opaque black "rgb(0, 0, 0)" also ends in ", 0)".
+const isTransparent = (color) =>
+  color === "transparent" ||
+  /^rgba\(.*,\s*0(\.0+)?\)$/.test(color) ||
+  /\/\s*0(\.0+)?%?\)$/.test(color);
+
+function hasVisibleBorder(style) {
+  return ["Top", "Right", "Bottom", "Left"].some(
+    (side) =>
+      parseFloat(style[`border${side}Width`]) > 0 &&
+      style[`border${side}Style`] !== "none" &&
+      !isTransparent(style[`border${side}Color`]),
+  );
+}
+
+// Used only to protect the site's look: rounding a container that paints
+// anything (border, outline, shadow, fill) would visibly change it.
+function paintsAnything(el) {
+  const style = window.getComputedStyle(el);
+  // Our own highlight is an outline too; it must not count on a refill.
+  const hasOutline =
+    !el.hasAttribute("data-jaa-confidence") &&
+    style.outlineStyle !== "none" &&
+    parseFloat(style.outlineWidth) > 0;
+  return (
+    hasVisibleBorder(style) ||
+    hasOutline ||
+    style.boxShadow !== "none" ||
+    !isTransparent(style.backgroundColor)
+  );
+}
+
+// Holds this field and nothing else a person would read as another question.
+function holdsOnlyField(node, el) {
+  const ownLabel = getLabelElement(el);
+  // Count only fillable fields: react-select keeps a hidden <input> nearby.
+  const fieldCount = Array.from(node.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField).length;
+  const foreignLabel = Array.from(node.querySelectorAll("label")).some((l) => l !== ownLabel);
+  return fieldCount <= 1 && !foreignLabel;
+}
+
+// The ancestors that belong to this field alone, innermost first.
+function getFieldWrappers(el) {
+  const wrappers = [];
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
+    if (!holdsOnlyField(node, el)) break;
+    wrappers.push(node);
+    node = node.parentElement;
+  }
+  return wrappers;
+}
+
+// Fallback for a hidden field: start at the smallest wrapper tall enough to be
+// a control, then grow while the wrapper is the same box with extra nesting.
+function getControlSizedWrapper(el) {
+  const ownLabel = getLabelElement(el);
+  // Without a known box, a wrapper around label + field is the form row.
+  const candidates = getFieldWrappers(el).filter(
+    (w) => isOnScreen(w) && !(ownLabel && w.contains(ownLabel)),
+  );
+  const startIndex = candidates.findIndex(
+    (w) => w.getBoundingClientRect().height >= MIN_CONTROL_HEIGHT,
+  );
+  if (startIndex === -1) return candidates[candidates.length - 1] || null;
+
+  const start = candidates[startIndex].getBoundingClientRect();
+  let best = candidates[startIndex];
+  for (const wrapper of candidates.slice(startIndex + 1)) {
+    const rect = wrapper.getBoundingClientRect();
+    const sameBox =
+      Math.abs(rect.height - start.height) <= SAME_HEIGHT_TOLERANCE &&
+      rect.width <= start.width * MAX_CONTROL_GROWTH;
+    if (!sameBox) break;
+    best = wrapper;
+  }
+  return best;
+}
+
+// Many sites layer a styled box over a small or hidden real input, so an
+// outline on the input itself is clipped or invisible. Find the box instead.
+function getVisibleControl(el) {
+  const knownSelectors = getKnownFieldBoxSelectors();
+  if (knownSelectors.length > 0) {
+    const knownBox = el.closest(knownSelectors.join(", "));
+    if (knownBox && isOnScreen(knownBox) && holdsOnlyField(knownBox, el)) return knownBox;
+  }
+
+  // ARIA 1.0 pattern: the wrapper, not the inner textbox, has role="combobox".
+  const comboWrapper = el.parentElement?.closest('[role="combobox"]');
+  if (comboWrapper && isOnScreen(comboWrapper)) return comboWrapper;
+
+  // A visible field is its own box (plain inputs, Lever's select, Ashby's combobox).
+  if (isOnScreen(el)) return el;
+
+  // A hidden <select>'s replacement is a sibling that announces itself as a
+  // control; paint can't tell it apart from error or help text.
+  if (el.tagName === "SELECT") {
+    const replacement = Array.from(el.parentElement?.children || []).find(
+      (s) =>
+        s !== el &&
+        isOnScreen(s) &&
+        s.matches('button, [role="combobox"], [role="listbox"], [role="button"]') &&
+        !Array.from(s.querySelectorAll(FIELD_SELECTOR)).some(isFillableField),
+    );
+    if (replacement) return replacement;
+  }
+
+  return getControlSizedWrapper(el) || el;
+}
+
 // Outline the whole group, not each tiny (often hidden) radio.
 function getHighlightTarget(unit) {
-  if (!unit.controls) return unit.el;
+  if (!unit.controls) return getVisibleControl(unit.el);
   if (isLoneToggle(unit)) {
     const control = unit.controls[0];
     return (control.tagName === "INPUT" && getLabelElement(control)) || control;
@@ -871,13 +1097,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         if (!mapping.value) {
           // Nothing filled, but still mark it so you know we looked at it
-          highlightField(highlightTarget, 'low');
+          highlightUnit(unit, highlightTarget, 'low');
           continue;
         }
 
         const success = await fillUnit(unit, mapping.value);
         // A failed fill gets a low outline too, so it's visibly "needs you".
-        highlightField(highlightTarget, success ? mapping.confidence : 'low');
+        highlightUnit(unit, highlightTarget, success ? mapping.confidence : 'low');
         console.log(
           `Field ${mapping.fieldIndex}: ${success ? "filled" : "FAILED"} with "${mapping.value}"`,
         );
