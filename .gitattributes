@@ -1,0 +1,2 @@
+# Hooks run in sh, which breaks on CRLF line endings
+job-app-assistant/.husky/* text eol=lf

@@ -1,0 +1,2 @@
+# Git runs hooks from the repo root, but package.json and the ESLint config live here
+cd job-app-assistant && npx lint-staged
