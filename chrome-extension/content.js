@@ -162,6 +162,11 @@ const EEO_KEYWORDS = [
   "gender identity",
   "gender",
   "sexual orientation",
+  // Option-level signals, for when the group's question isn't found.
+  // "male" is left out on purpose: it would match far too much.
+  "female",
+  "non-binary",
+  "self-identify",
 ];
 
 function isLikelyEeoField(labelText) {
@@ -230,6 +235,7 @@ function isFillableField(input) {
 
 const FIELD_SELECTOR = `input, textarea, select, button, ${CHOICE_SELECTOR}`;
 
+// Mirrored by CHOICE_TYPES in job-app-assistant/src/app/api/map-fields/route.ts; update both.
 function getChoiceType(control) {
   if (control.tagName === "INPUT") return control.type; // "radio" | "checkbox"
   return control.getAttribute("role") || "toggle_buttons";
@@ -291,7 +297,9 @@ function isMultiSelect(unit) {
 
 function getChoiceLabel(control) {
   if (control.tagName === "INPUT") {
-    return getAssociatedLabel(control) || control.getAttribute("aria-label") || control.value || null;
+    // A checkbox with no value attribute reports "on", which is no use as a label.
+    const value = control.value !== "on" ? control.value : null;
+    return getAssociatedLabel(control) || control.getAttribute("aria-label") || value || null;
   }
   return control.getAttribute("aria-label") || control.textContent.trim() || null;
 }
@@ -553,15 +561,18 @@ function clickChoice(control) {
   else simulateClick(control);
 }
 
-// Only ever turns options ON: unticking would toggle off anything the person
-// already chose, and a "No" for a lone checkbox just means leave it alone.
+// Never undoes a choice already on the page: it only ticks boxes, and a radio
+// group that already has an answer is left alone. Returning false when the page
+// disagrees with the model gives a low outline, so the person takes a look.
 async function fillChoiceGroup(unit, value) {
   if (isLoneToggle(unit)) {
     const control = unit.controls[0];
     const wantOn = /^(yes|true|checked)$/i.test(value.trim());
-    if (wantOn && !isChoiceSelected(control)) clickChoice(control);
+    // "No" on a pre-ticked box: leave it, but don't report it as matching.
+    if (!wantOn) return !(hasReadableState(control) && isChoiceSelected(control));
+    if (!isChoiceSelected(control)) clickChoice(control);
     await wait(50);
-    return !wantOn || !hasReadableState(control) || isChoiceSelected(control);
+    return !hasReadableState(control) || isChoiceSelected(control);
   }
 
   // Checkbox groups can take several answers, sent as "A | B" (see map-fields).
@@ -571,6 +582,14 @@ async function fillChoiceGroup(unit, value) {
     wanted.map((w) => pickBestOption(options, w, (o) => o.label)).filter(Boolean),
   );
   if (picks.size === 0) return false;
+
+  // Clicking one radio unselects the others, so in a single-choice group an
+  // existing answer would be silently overwritten. Leave it instead.
+  if (!isMultiSelect(unit)) {
+    const pickedControls = new Set(Array.from(picks, (p) => p.control));
+    const alreadyChosen = unit.controls.find((c) => hasReadableState(c) && isChoiceSelected(c));
+    if (alreadyChosen) return pickedControls.has(alreadyChosen);
+  }
 
   for (const { control } of picks) {
     if (!isChoiceSelected(control)) clickChoice(control);
@@ -684,12 +703,22 @@ function describeChoiceGroup(unit, index) {
     options: options.length <= MAX_SELECT_OPTIONS ? options : null,
     optionCount: options.length,
     multiSelect: isMultiSelect(unit),
-    isLikelyEeo: isLikelyEeoField(question),
+    // Options are a stronger EEO signal than a question found by guesswork
+    // ("Decline to self-identify"), and this data must never reach the model.
+    isLikelyEeo: isLikelyEeoField(question) || options.some(isLikelyEeoField),
   };
 }
 
+// Every value getChoiceType() can return.
+const CHOICE_FIELD_TYPES = ["radio", "checkbox", "switch", "toggle_buttons"];
+
+// Yes/No button groups have no id or name, and if their question isn't found
+// they'd all share "||" and be skipped on rescans, so add their options.
+// Only for choice groups: a <select> whose list changes must not be re-sent.
 function fieldSignature(fieldData) {
-  return `${fieldData.id || ""}|${fieldData.name || ""}|${fieldData.associatedLabel || ""}`;
+  const base = `${fieldData.id || ""}|${fieldData.name || ""}|${fieldData.associatedLabel || ""}`;
+  if (!CHOICE_FIELD_TYPES.includes(fieldData.type)) return base;
+  return `${base}|${(fieldData.options || []).join(",")}`;
 }
 
 // Custom dropdowns (react-select etc.) only put their options in the DOM while
@@ -847,9 +876,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         const success = await fillUnit(unit, mapping.value);
-        if (success) {
-          highlightField(highlightTarget, mapping.confidence);
-        }
+        // A failed fill gets a low outline too, so it's visibly "needs you".
+        highlightField(highlightTarget, success ? mapping.confidence : 'low');
         console.log(
           `Field ${mapping.fieldIndex}: ${success ? "filled" : "FAILED"} with "${mapping.value}"`,
         );

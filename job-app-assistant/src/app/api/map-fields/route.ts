@@ -146,7 +146,8 @@ async function mapWithGemini(promptText: string) {
   return null;
 }
 
-// The "type" content.js sends for a grouped choice field (see getChoiceType there)
+// The "type" content.js sends for a grouped choice field. Mirrors getChoiceType() and
+// CHOICE_FIELD_TYPES in chrome-extension/content.js; update all three together.
 const CHOICE_TYPES = new Set(["radio", "checkbox", "switch", "toggle_buttons"]);
 
 const buildMappingPrompt = (profileContext: object, fillableFields: ScannedField[]) => `
