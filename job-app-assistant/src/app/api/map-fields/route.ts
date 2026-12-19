@@ -8,7 +8,7 @@ import {
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
-import { GoogleGenAI } from "@google/genai";
+import { ApiError, GoogleGenAI } from "@google/genai";
 import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
 
 const anthropic = new Anthropic({
@@ -69,6 +69,77 @@ const geminiMappingSchema = {
   description: "Map form fields to profile data values",
   parameters: mappingParameters,
 };
+
+// Free-tier models, tried in order; each has its own capacity and quota. Flash-Lite goes first:
+// mapping is mostly lookups, and with no thinking step it answered in ~2s while Flash took 53s+.
+const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash"];
+const GEMINI_RETRY_DELAY_MS = 1500;
+// Generous on purpose: only catches truly hung calls, never a slow-but-working one (Flash has taken 53s)
+const GEMINI_CALL_TIMEOUT_MS = 60_000;
+
+async function callGemini(model: string, promptText: string) {
+  const response = await googleGenAi.models.generateContent({
+    model,
+    contents: promptText,
+    config: {
+      abortSignal: AbortSignal.timeout(GEMINI_CALL_TIMEOUT_MS),
+      maxOutputTokens: 4000,
+      // Use 'any' cast to bypass strict SDK internal enum requirements
+      tools: [{ functionDeclarations: [geminiMappingSchema as any] }],
+      toolConfig: {
+        functionCallingConfig: {
+          mode: "ANY" as any, // Cast to any to satisfy TS Enum requirement
+          allowedFunctionNames: ["map_fields"],
+        },
+      },
+    },
+  });
+
+  // Log before validating: a malformed reply is still a billed call
+  logGeminiUsage("map-fields", model, response);
+
+  // Throwing on a missing array lets the chain try the next model instead of returning nothing
+  const args = response.functionCalls?.[0]?.args as { mappings?: unknown } | undefined;
+  if (!Array.isArray(args?.mappings)) {
+    throw new Error(`${model} did not return a mappings array.`);
+  }
+  return { mappings: args.mappings as any[] };
+}
+
+// Returns null only when every Gemini model has failed.
+async function mapWithGemini(promptText: string) {
+  for (const [i, model] of GEMINI_MODELS.entries()) {
+    const next = GEMINI_MODELS[i + 1] ? `trying ${GEMINI_MODELS[i + 1]}` : "no Gemini models left";
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        return { result: await callGemini(model, promptText), model };
+      } catch (error) {
+        const status = error instanceof ApiError ? error.status : undefined;
+        // 5xx (demand spike) and 429 (often a per-minute limit) usually clear within seconds, so retry once.
+        // Anything else (timeout, bad reply, 404) won't fix itself, so move on.
+        const isTransient = status !== undefined && (status >= 500 || status === 429);
+
+        if (isTransient && attempt === 1) {
+          console.warn(`${model} returned ${status}, retrying once`);
+          await new Promise((resolve) => setTimeout(resolve, GEMINI_RETRY_DELAY_MS));
+          continue;
+        }
+        if (status === 404 || status === 400) {
+          // Usually a wrong or retired model id, which would silently disable this backup
+          console.error(`${model} returned ${status}; check the model id in GEMINI_MODELS. ${next}`, error);
+        } else if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+          // One line instead of the full DOMException dump
+          console.warn(`${model} timed out after ${GEMINI_CALL_TIMEOUT_MS / 1000}s, ${next}`);
+        } else {
+          console.warn(`${model} failed, ${next}:`, error);
+        }
+        break;
+      }
+    }
+  }
+  return null;
+}
 
 const buildMappingPrompt = (profileContext: any, fillableFields: any) => `
 Here is a candidate's profile data:
@@ -239,41 +310,22 @@ export async function POST(req: NextRequest) {
     const promptText = buildMappingPrompt(profileContext, fillableFields);
 
     let result: { mappings: any[] } | null = null;
-    let providerUsed = "gemini";
+    let providerUsed = "";
 
-    // --- 1. Primary Attempt: Google Gemini ---
-    try {
-      const messageGemini = await googleGenAi.models.generateContent({
-        model: "gemini-3.6-flash",
-        contents: promptText,
-        config: {
-          maxOutputTokens: 4000,
-          // Use 'any' cast to bypass strict SDK internal enum requirements
-          tools: [{ functionDeclarations: [geminiMappingSchema as any] }],
-          toolConfig: {
-            functionCallingConfig: {
-              mode: "ANY" as any, // Cast to any to satisfy TS Enum requirement
-              allowedFunctionNames: ["map_fields"],
-            },
-          },
-        },
-      });
-
-      // Log before validating: a malformed reply is still a billed call
-      logGeminiUsage("map-fields", "gemini-3.6-flash", messageGemini);
-
-      const functionCall = messageGemini.functionCalls?.[0];
-      if (functionCall?.args) {
-        // Cast as unknown first to satisfy TS object casting rules
-        result = functionCall.args as unknown as { mappings: any[] };
-      } else {
-        throw new Error("Gemini did not return valid function arguments.");
-      }
-    } catch (geminiError) {
-      console.warn("Gemini call failed or out of credits, falling back to Claude:", geminiError);
-
-      // --- 2. Fallback Attempt: Anthropic Claude ---
-      providerUsed = "claude";
+    // --- 1. Free Gemini models first, in order ---
+    const gemini = await mapWithGemini(promptText);
+    if (gemini) {
+      result = gemini.result;
+      providerUsed = gemini.model;
+    } else if (process.env.USE_CLAUDE_FALLBACK !== "true") {
+      // Haiku is paid, so in development an outage should be visible rather than quietly billed
+      return NextResponse.json(
+        { error: "All Gemini models unavailable and USE_CLAUDE_FALLBACK is off" },
+        { status: 503 }
+      );
+    } else {
+      // --- 2. Paid fallback: Anthropic Claude ---
+      providerUsed = "claude-haiku-4-5-20251001";
       let messageAnthropic: Anthropic.Message;
       try {
         messageAnthropic = await anthropic.messages.create({
