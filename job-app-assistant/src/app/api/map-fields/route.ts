@@ -70,11 +70,11 @@ const geminiMappingSchema = {
   parameters: mappingParameters,
 };
 
-// Free-tier models, tried in order. Each model has its own capacity and quota,
-// so a demand spike or daily limit on one often doesn't affect the next.
+// Free-tier models, tried in order; each has its own capacity and quota. Flash-Lite goes first:
+// mapping is mostly lookups, and with no thinking step it answered in ~2s while Flash took 53s+.
 const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash"];
 const GEMINI_RETRY_DELAY_MS = 1500;
-// Generous on purpose: only catches truly hung calls, never a slow-but-working one (44s has been seen)
+// Generous on purpose: only catches truly hung calls, never a slow-but-working one (Flash has taken 53s)
 const GEMINI_CALL_TIMEOUT_MS = 60_000;
 
 async function callGemini(model: string, promptText: string) {
