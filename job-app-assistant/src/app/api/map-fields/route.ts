@@ -72,7 +72,7 @@ const geminiMappingSchema = {
 
 // Free-tier models, tried in order. Each model has its own capacity and quota,
 // so a demand spike or daily limit on one often doesn't affect the next.
-const GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
+const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.6-flash"];
 const GEMINI_RETRY_DELAY_MS = 1500;
 // Generous on purpose: only catches truly hung calls, never a slow-but-working one (44s has been seen)
 const GEMINI_CALL_TIMEOUT_MS = 60_000;
