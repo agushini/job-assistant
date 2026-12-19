@@ -9,6 +9,7 @@ import {
 import { eq, desc } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
 import { GoogleGenAI } from "@google/genai";
+import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -258,6 +259,9 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      // Log before validating: a malformed reply is still a billed call
+      logGeminiUsage("map-fields", "gemini-3.6-flash", messageGemini);
+
       const functionCall = messageGemini.functionCalls?.[0];
       if (functionCall?.args) {
         // Cast as unknown first to satisfy TS object casting rules
@@ -277,6 +281,7 @@ export async function POST(req: NextRequest) {
         tool_choice: { type: "tool", name: "map_fields" },
         messages: [{ role: "user", content: promptText }],
       });
+      logAnthropicUsage("map-fields", messageAnthropic);
 
       // Use a type predicate to narrow block to ToolUseBlock
       const toolUseBlock = messageAnthropic.content.find(

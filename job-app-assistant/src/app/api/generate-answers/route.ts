@@ -9,6 +9,7 @@ import {
   supplementalQa,
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
+import { logAnthropicUsage } from "@/lib/llm-usage";
 
 // USE_LLM_API is the master switch; USE_SONNET additionally gates this route,
 // since Sonnet answers are the most expensive call in the app.
@@ -117,6 +118,8 @@ ${jobDescription || "(not captured)"}
       },
     ],
   });
+
+  logAnthropicUsage("generate-answers", response);
 
   const toolUseBlock = response.content.find((b) => b.type === "tool_use");
   return Response.json(toolUseBlock?.input as { answers: any[] });
