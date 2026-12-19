@@ -274,13 +274,23 @@ export async function POST(req: NextRequest) {
 
       // --- 2. Fallback Attempt: Anthropic Claude ---
       providerUsed = "claude";
-      const messageAnthropic = await anthropic.messages.create({
-        model: "claude-haiku-4-5-20251001",
-        max_tokens: 4000,
-        tools: [anthropicMappingSchema],
-        tool_choice: { type: "tool", name: "map_fields" },
-        messages: [{ role: "user", content: promptText }],
-      });
+      let messageAnthropic: Anthropic.Message;
+      try {
+        messageAnthropic = await anthropic.messages.create({
+          model: "claude-haiku-4-5-20251001",
+          max_tokens: 4000,
+          tools: [anthropicMappingSchema],
+          tool_choice: { type: "tool", name: "map_fields" },
+          messages: [{ role: "user", content: promptText }],
+        });
+      } catch (claudeError) {
+        // Name both providers so a double outage isn't mistaken for a bug in this route
+        console.error("Claude fallback also failed:", claudeError);
+        return NextResponse.json(
+          { error: "Gemini and Claude fallback both failed" },
+          { status: 502 }
+        );
+      }
       logAnthropicUsage("map-fields", messageAnthropic);
 
       // Use a type predicate to narrow block to ToolUseBlock

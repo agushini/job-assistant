@@ -122,5 +122,12 @@ ${jobDescription || "(not captured)"}
   logAnthropicUsage("generate-answers", response);
 
   const toolUseBlock = response.content.find((b) => b.type === "tool_use");
-  return Response.json(toolUseBlock?.input as { answers: any[] });
+  // e.g. hitting max_tokens mid tool call; a clear error beats an empty body the extension can't parse
+  if (!toolUseBlock) {
+    return Response.json(
+      { error: `Sonnet returned no answers (stop: ${response.stop_reason})` },
+      { status: 502 }
+    );
+  }
+  return Response.json(toolUseBlock.input as { answers: any[] });
 }
