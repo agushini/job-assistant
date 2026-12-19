@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { PDFParse } from "pdf-parse";
 import mammoth from "mammoth";
 import Anthropic from "@anthropic-ai/sdk";
+import { logAnthropicUsage } from "@/lib/llm-usage";
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -190,6 +191,8 @@ export async function POST(req: NextRequest) {
         },
       ],
     });
+
+    logAnthropicUsage("parse-resume", message);
 
     const toolUseBlock = message.content.find(
       (block) => block.type === "tool_use",
