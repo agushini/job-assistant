@@ -8,6 +8,7 @@ import {
   supplementalQa,
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
+import type { ProfileUpdate } from "@/types/profile";
 
 export async function GET() {
   try {
@@ -60,7 +61,8 @@ export async function GET() {
 
 export async function PUT(req: Request) {
   try {
-    const body = await req.json();
+    // A type assertion, not validation: it documents the expected shape but doesn't check it at runtime
+    const body = (await req.json()) as ProfileUpdate;
     const {
       profile,
       workExperiences: workExp,
@@ -97,7 +99,7 @@ export async function PUT(req: Request) {
 
     if (workExp.length > 0) {
       await db.insert(workExperiences).values(
-        workExp.map((exp: any, index: number) => ({
+        workExp.map((exp, index) => ({
           profileId: profile.id,
           company: exp.company,
           title: exp.title,
@@ -111,7 +113,7 @@ export async function PUT(req: Request) {
 
     if (edu.length > 0) {
       await db.insert(education).values(
-        edu.map((e: any) => ({
+        edu.map((e) => ({
           profileId: profile.id,
           school: e.school,
           degreeLevel: e.degreeLevel,
@@ -125,7 +127,7 @@ export async function PUT(req: Request) {
 
     if (certs.length > 0) {
       await db.insert(certificationsAwards).values(
-        certs.map((c: any) => ({
+        certs.map((c) => ({
           profileId: profile.id,
           title: c.title,
           issuer: c.issuer,
@@ -137,7 +139,7 @@ export async function PUT(req: Request) {
 
     if (supplementalQaRows.length > 0) {
       await db.insert(supplementalQa).values(
-        supplementalQaRows.map((qa: { question: string; answer: string }) => ({
+        supplementalQaRows.map((qa) => ({
           profileId: profile.id,
           question: qa.question,
           answer: qa.answer,

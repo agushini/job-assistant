@@ -10,6 +10,9 @@ import {
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { logAnthropicUsage } from "@/lib/llm-usage";
+import type { GeneratedAnswer } from "@/types/form-fields";
+
+type QuestionField = { fieldIndex: number; question: string };
 
 // USE_LLM_API is the master switch; USE_SONNET additionally gates this route,
 // since Sonnet answers are the most expensive call in the app.
@@ -17,8 +20,10 @@ const useRealApi =
   process.env.USE_LLM_API === "true" && process.env.USE_SONNET === "true";
 
 export async function POST(req: Request) {
-  const { jobDescription, fields } = await req.json();
-  // fields: { fieldIndex: number, question: string }[]
+  const { jobDescription, fields } = (await req.json()) as {
+    jobDescription?: string;
+    fields: QuestionField[];
+  };
 
   const [profile] = await db
     .select()
@@ -53,7 +58,7 @@ export async function POST(req: Request) {
 
   if (!useRealApi) {
     return Response.json({
-      answers: fields.map((f: { fieldIndex: number }) => ({
+      answers: fields.map((f) => ({
         fieldIndex: f.fieldIndex,
         value: `[MOCK] Generated answer would go here for this question.`,
       })),
@@ -90,7 +95,7 @@ ${jobDescription || "(not captured)"}
     messages: [
       {
         role: "user",
-        content: `${contextBlock}\n\nQUESTIONS TO ANSWER:\n${fields.map((f: any) => `[${f.fieldIndex}] ${f.question}`).join("\n")}`,
+        content: `${contextBlock}\n\nQUESTIONS TO ANSWER:\n${fields.map((f) => `[${f.fieldIndex}] ${f.question}`).join("\n")}`,
       },
     ],
     tool_choice: { type: "tool", name: "submit_answers" },
@@ -129,5 +134,5 @@ ${jobDescription || "(not captured)"}
       { status: 502 }
     );
   }
-  return Response.json(toolUseBlock.input as { answers: any[] });
+  return Response.json(toolUseBlock.input as { answers: GeneratedAnswer[] });
 }

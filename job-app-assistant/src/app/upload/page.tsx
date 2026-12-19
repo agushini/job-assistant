@@ -1,11 +1,12 @@
 'use client';
 
 import { useState } from 'react';
+import type { ParsedResume } from '@/types/profile';
 
 export default function UploadPage() {
   const [file, setFile] = useState<File | null>(null);
   const [status, setStatus] = useState<string>('');
-  const [structuredData, setStructuredData] = useState<any>(null);
+  const [structuredData, setStructuredData] = useState<ParsedResume | null>(null);
   const [saveStatus, setSaveStatus] = useState<string>('');
 
   const handleSubmit = async (e: React.FormEvent) => {
