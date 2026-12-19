@@ -33,6 +33,12 @@ styleTag.textContent = `
 `;
 document.head.appendChild(styleTag);
 
+// Frameworks can swap out <head> after load (React hydration), taking our
+// rules and every highlight with them, so re-attach before each use.
+function ensureStyleTag() {
+  if (!styleTag.isConnected) (document.head || document.documentElement).appendChild(styleTag);
+}
+
 // --- Highlighting ---
 
 const CONFIDENCE_LEVELS = ["high", "medium", "low"];
@@ -55,7 +61,7 @@ function clearHighlight(target) {
 function borrowCornerRadius(target) {
   const style = window.getComputedStyle(target);
   const clips = style.overflowX !== "visible" || style.overflowY !== "visible";
-  if (style.borderRadius !== "0px" || clips || drawsBox(target)) return;
+  if (style.borderRadius !== "0px" || clips || paintsAnything(target)) return;
 
   const shapes = Array.from(target.children).filter(isOnScreen);
   if (shapes.length === 0) return;
@@ -77,11 +83,10 @@ function borrowCornerRadius(target) {
   ];
   if (corners.some((c) => parseFloat(c) === 0)) return;
 
+  // Appended as text, not insertRule: a re-attached tag is re-parsed from its
+  // text, so insertRule rules would vanish (and .sheet is null while detached).
   const id = String(++radiusRuleCount);
-  styleTag.sheet.insertRule(
-    `[data-jaa-radius="${id}"] { border-radius: ${corners.join(" ")} !important; }`,
-    styleTag.sheet.cssRules.length,
-  );
+  styleTag.textContent += `\n[data-jaa-radius="${id}"] { border-radius: ${corners.join(" ")} !important; }`;
   target.setAttribute("data-jaa-radius", id);
 }
 
@@ -93,12 +98,18 @@ function highlightField(target, confidence) {
 // `target` is picked before filling: a click can reveal follow-up fields that
 // would change which wrapper qualifies.
 function highlightUnit(unit, target, confidence) {
-  const previous = highlightedTargets.get(unit.el);
-  if (previous && previous !== target) clearHighlight(previous);
-  highlightedTargets.set(unit.el, target);
+  // Highlighting is cosmetic: a failure here must never stop the remaining fills.
+  try {
+    ensureStyleTag();
+    const previous = highlightedTargets.get(unit.el);
+    if (previous && previous !== target) clearHighlight(previous);
+    highlightedTargets.set(unit.el, target);
 
-  if (unit.controls && !isLoneToggle(unit)) borrowCornerRadius(target);
-  highlightField(target, confidence);
+    if (unit.controls && !isLoneToggle(unit)) borrowCornerRadius(target);
+    highlightField(target, confidence);
+  } catch (error) {
+    console.error("Job Application Assistant: highlight failed", error);
+  }
 }
 
 // --- Label/context detection helpers ---
@@ -399,12 +410,31 @@ function getChoiceQuestion(unit) {
 // Below this size an element is a hidden stand-in (opacity 0, 1px, clipped),
 // not something a person can see an outline on.
 const MIN_VISIBLE_SIZE = 4;
-// How far up to look for the styled box. react-select nests its input 6 levels
-// deep; the real stop is reaching another field or label, this is a safety net.
+// Shorter than this, a wrapper is an inner piece (react-select's search span), not the control.
+const MIN_CONTROL_HEIGHT = 28;
+// Growing past this width (vs. the first control-sized wrapper) means page layout, not the control.
+const MAX_CONTROL_GROWTH = 1.5;
+// Pixels two wrappers' heights may differ and still be "the same box".
+const SAME_HEIGHT_TOLERANCE = 2;
+// Safety net for the walk up; the real stop is reaching another field or label.
 const MAX_WRAPPER_DEPTH = 8;
-// A borderless fallback wrapper may be at most this much larger than the
-// innermost visible one; beyond that it's page layout, not the control.
-const MAX_FALLBACK_GROWTH = 1.5;
+
+// Known ATS markup where the box a person sees isn't the field itself. Checked
+// before any guessing, because cards, rows and help text share the same paint.
+const KNOWN_FIELD_BOXES = {
+  "greenhouse.io": [
+    ".input-wrapper", // text field with the label inset in the box
+    ".select__container", // react-select dropdown with the label inset in the box
+  ],
+};
+
+function getKnownFieldBoxSelectors() {
+  const host = window.location.hostname;
+  const entry = Object.entries(KNOWN_FIELD_BOXES).find(
+    ([domain]) => host === domain || host.endsWith(`.${domain}`),
+  );
+  return entry ? entry[1] : [];
+}
 
 // opacity 0 counts as hidden: it hides the element's own outline too.
 function isOnScreen(el) {
@@ -432,109 +462,100 @@ function hasVisibleBorder(style) {
   );
 }
 
-// The first non-transparent background behind an element: what a person sees around it.
-function getBackdropColor(el) {
-  for (let node = el; node; node = node.parentElement) {
-    const color = window.getComputedStyle(node).backgroundColor;
-    if (!isTransparent(color)) return color;
-  }
-  return "rgb(255, 255, 255)"; // browsers paint the page white by default
-}
-
-// A fill only reads as a box if it differs from its surroundings: Lever's grey
-// <select> on a lighter page does; a white input inside a white wrapper doesn't.
-function hasVisibleFill(el, style) {
-  return (
-    !isTransparent(style.backgroundColor) &&
-    style.backgroundColor !== getBackdropColor(el.parentElement)
-  );
-}
-
-// "Draws the box" = the shape people see as the field. Sites draw it with a
-// border, an outline (Greenhouse inset-label inputs), a shadow, a fill (Lever's
-// selects), or a pseudo-element.
-function drawsBox(el) {
+// Used only to protect the site's look: rounding a container that paints
+// anything (border, outline, shadow, fill) would visibly change it.
+function paintsAnything(el) {
   const style = window.getComputedStyle(el);
-  // Focus rings are outlines or shadows that come and go; a focused inner input
-  // must not pass for the visible box. "auto" is the browser's default ring.
-  const isFocused = el.matches(":focus");
-  // Our own highlight is an outline too; don't mistake it for the site's box on refill.
+  // Our own highlight is an outline too; it must not count on a refill.
   const hasOutline =
-    !isFocused &&
     !el.hasAttribute("data-jaa-confidence") &&
-    parseFloat(style.outlineWidth) > 0 &&
     style.outlineStyle !== "none" &&
-    style.outlineStyle !== "auto" &&
-    !isTransparent(style.outlineColor);
+    parseFloat(style.outlineWidth) > 0;
   return (
     hasVisibleBorder(style) ||
     hasOutline ||
-    (!isFocused && style.boxShadow !== "none") ||
-    hasVisibleFill(el, style) ||
-    hasVisibleBorder(window.getComputedStyle(el, "::before")) ||
-    hasVisibleBorder(window.getComputedStyle(el, "::after"))
+    style.boxShadow !== "none" ||
+    !isTransparent(style.backgroundColor)
   );
 }
 
-// Custom dropdowns layer a styled box over a small or hidden real input, so an
+// Holds this field and nothing else a person would read as another question.
+function holdsOnlyField(node, el) {
+  const ownLabel = getLabelElement(el);
+  // Count only fillable fields: react-select keeps a hidden <input> nearby.
+  const fieldCount = Array.from(node.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField).length;
+  const foreignLabel = Array.from(node.querySelectorAll("label")).some((l) => l !== ownLabel);
+  return fieldCount <= 1 && !foreignLabel;
+}
+
+// The ancestors that belong to this field alone, innermost first.
+function getFieldWrappers(el) {
+  const wrappers = [];
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
+    if (!holdsOnlyField(node, el)) break;
+    wrappers.push(node);
+    node = node.parentElement;
+  }
+  return wrappers;
+}
+
+// Fallback for a hidden field: start at the smallest wrapper tall enough to be
+// a control, then grow while the wrapper is the same box with extra nesting.
+function getControlSizedWrapper(el) {
+  const ownLabel = getLabelElement(el);
+  // Without a known box, a wrapper around label + field is the form row.
+  const candidates = getFieldWrappers(el).filter(
+    (w) => isOnScreen(w) && !(ownLabel && w.contains(ownLabel)),
+  );
+  const startIndex = candidates.findIndex(
+    (w) => w.getBoundingClientRect().height >= MIN_CONTROL_HEIGHT,
+  );
+  if (startIndex === -1) return candidates[candidates.length - 1] || null;
+
+  const start = candidates[startIndex].getBoundingClientRect();
+  let best = candidates[startIndex];
+  for (const wrapper of candidates.slice(startIndex + 1)) {
+    const rect = wrapper.getBoundingClientRect();
+    const sameBox =
+      Math.abs(rect.height - start.height) <= SAME_HEIGHT_TOLERANCE &&
+      rect.width <= start.width * MAX_CONTROL_GROWTH;
+    if (!sameBox) break;
+    best = wrapper;
+  }
+  return best;
+}
+
+// Many sites layer a styled box over a small or hidden real input, so an
 // outline on the input itself is clipped or invisible. Find the box instead.
 function getVisibleControl(el) {
+  const knownSelectors = getKnownFieldBoxSelectors();
+  if (knownSelectors.length > 0) {
+    const knownBox = el.closest(knownSelectors.join(", "));
+    if (knownBox && isOnScreen(knownBox) && holdsOnlyField(knownBox, el)) return knownBox;
+  }
+
   // ARIA 1.0 pattern: the wrapper, not the inner textbox, has role="combobox".
   const comboWrapper = el.parentElement?.closest('[role="combobox"]');
   if (comboWrapper && isOnScreen(comboWrapper)) return comboWrapper;
 
-  // A styled <select> replacement is usually the hidden select's sibling. Only
-  // a box-like sibling qualifies: the label, a help text or another field don't.
-  if (el.tagName === "SELECT" && !isOnScreen(el)) {
-    const sibling = Array.from(el.parentElement?.children || []).find(
+  // A visible field is its own box (plain inputs, Lever's select, Ashby's combobox).
+  if (isOnScreen(el)) return el;
+
+  // A hidden <select>'s replacement is a sibling that announces itself as a
+  // control; paint can't tell it apart from error or help text.
+  if (el.tagName === "SELECT") {
+    const replacement = Array.from(el.parentElement?.children || []).find(
       (s) =>
         s !== el &&
-        s.tagName !== "LABEL" &&
-        isVisible(s) &&
         isOnScreen(s) &&
-        (drawsBox(s) || s.matches('[role="combobox"], [role="listbox"], [role="button"]')) &&
-        !isFillableField(s) &&
+        s.matches('button, [role="combobox"], [role="listbox"], [role="button"]') &&
         !Array.from(s.querySelectorAll(FIELD_SELECTOR)).some(isFillableField),
     );
-    if (sibling) return sibling;
+    if (replacement) return replacement;
   }
 
-  // A field that visibly draws its own box (Ashby's combobox input) is the target.
-  const onScreen = isOnScreen(el);
-  if (onScreen && drawsBox(el)) return el;
-
-  const isHiddenBehindBox = isCombobox(el) || !onScreen;
-  // Inset-label designs put the border on a wrapper around label + borderless input.
-  const ownLabel = getLabelElement(el);
-  // Fallback when no wrapper draws a border: the outermost wrapper that still
-  // holds only this control AND stays close to the innermost one's size, so
-  // nested layout divs can't grow the outline into a whole page column.
-  let widestWrapper = null;
-  let baseRect = null;
-  let node = el.parentElement;
-  for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
-    // Stop at a wrapper holding another field or someone else's label: that's
-    // the form, and outlining it would mark more than this one control.
-    // Count only fillable fields: react-select keeps a hidden <input> nearby.
-    const fieldCount = Array.from(node.querySelectorAll(FIELD_SELECTOR)).filter(isFillableField).length;
-    const labels = Array.from(node.querySelectorAll("label"));
-    if (fieldCount > 1 || labels.some((l) => l !== ownLabel)) break;
-    if (isOnScreen(node)) {
-      if (drawsBox(node)) return node;
-      // The fallback never takes in the label: without a border, a wrapper
-      // around label + input is just the form row.
-      const rect = node.getBoundingClientRect();
-      baseRect ??= rect;
-      const closeInSize =
-        rect.width <= baseRect.width * MAX_FALLBACK_GROWTH &&
-        rect.height <= baseRect.height * MAX_FALLBACK_GROWTH;
-      if (labels.length === 0 && closeInSize) widestWrapper = node;
-    }
-    node = node.parentElement;
-  }
-  // A plain input that's visible but borderless keeps its own outline.
-  if (isHiddenBehindBox && widestWrapper) return widestWrapper;
-  return el;
+  return getControlSizedWrapper(el) || el;
 }
 
 // Outline the whole group, not each tiny (often hidden) radio.
