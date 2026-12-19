@@ -76,6 +76,8 @@ const GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"];
 const GEMINI_RETRY_DELAY_MS = 1500;
 // Caps the whole Gemini chain, so slow models fail over instead of stacking waits
 const GEMINI_TOTAL_BUDGET_MS = 30_000;
+// Time held back for each model not yet tried, so one hung call can't starve the backups
+const GEMINI_RESERVE_PER_MODEL_MS = 12_000;
 
 async function callGemini(model: string, promptText: string, timeoutMs: number) {
   const response = await googleGenAi.models.generateContent({
@@ -113,16 +115,20 @@ async function mapWithGemini(promptText: string) {
   for (const [i, model] of GEMINI_MODELS.entries()) {
     const next = GEMINI_MODELS[i + 1] ? `trying ${GEMINI_MODELS[i + 1]}` : "no Gemini models left";
 
+    const modelsAfter = GEMINI_MODELS.length - 1 - i;
+
     for (let attempt = 1; attempt <= 2; attempt++) {
       // performance.now() has fractional ms, but AbortSignal.timeout() only accepts integers
-      const remainingMs = Math.floor(deadline - performance.now());
-      if (remainingMs <= 0) {
-        console.warn("Gemini time budget used up, no Gemini models left");
-        return null;
+      const timeoutMs = Math.floor(
+        deadline - performance.now() - modelsAfter * GEMINI_RESERVE_PER_MODEL_MS
+      );
+      if (timeoutMs <= 0) {
+        console.warn(`${model}: no time left in its share of the budget, ${next}`);
+        break;
       }
 
       try {
-        return { result: await callGemini(model, promptText, remainingMs), model };
+        return { result: await callGemini(model, promptText, timeoutMs), model };
       } catch (error) {
         const status = error instanceof ApiError ? error.status : undefined;
         // 5xx (demand spike) and 429 (often a per-minute limit) usually clear within seconds, so retry once.
@@ -137,6 +143,9 @@ async function mapWithGemini(promptText: string) {
         if (status === 404 || status === 400) {
           // Usually a wrong or retired model id, which would silently disable this backup
           console.error(`${model} returned ${status}; check the model id in GEMINI_MODELS. ${next}`, error);
+        } else if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+          // One line instead of the full DOMException dump
+          console.warn(`${model} timed out after ${timeoutMs}ms, ${next}`);
         } else {
           console.warn(`${model} failed, ${next}:`, error);
         }
