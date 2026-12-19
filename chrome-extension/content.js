@@ -20,21 +20,53 @@ styleTag.textContent = `
     --jaa-outline-width: 2px;
     --jaa-outline-offset: 1px;
   }
+
+  /* Highlights are rules keyed by data attributes, not inline styles, so
+     clearing one is just removing the attribute. !important beats site
+     rules like react-select's "outline: 0". */
+  [data-jaa-confidence] {
+    outline: var(--jaa-outline-width) solid var(--jaa-confidence-low) !important;
+    outline-offset: var(--jaa-outline-offset) !important;
+  }
+  [data-jaa-confidence="high"] { outline-color: var(--jaa-confidence-high) !important; }
+  [data-jaa-confidence="medium"] { outline-color: var(--jaa-confidence-medium) !important; }
 `;
 document.head.appendChild(styleTag);
 
-// --- Label/context detection helpers ---
+// --- Highlighting ---
 
-// A group container is often square while its children draw a rounded shape
-// (Ashby's Yes/No toggle). Outlines follow border-radius, so borrow the
-// children's outer corners. Skipped if the container paints anything itself,
-// since rounding it would change how the site looks.
+const CONFIDENCE_LEVELS = ["high", "medium", "low"];
+// Pixels of vertical misalignment still treated as "side by side".
+const SAME_ROW_TOLERANCE = 2;
+let radiusRuleCount = 0;
+// Field element -> the element we outlined for it, so a refill that picks a
+// different target (focus or layout changed) doesn't leave two outlines.
+const highlightedTargets = new WeakMap();
+
+function clearHighlight(target) {
+  target.removeAttribute("data-jaa-confidence");
+  target.removeAttribute("data-jaa-radius");
+}
+
+// A choice group's container is often square while its options draw a rounded
+// shape (Ashby's Yes/No toggle). Outlines follow border-radius, so borrow the
+// options' outer corners. Skipped when rounding would change how the site
+// looks: the container paints something, or clips its content.
 function borrowCornerRadius(target) {
   const style = window.getComputedStyle(target);
-  if (style.borderRadius !== "0px" || drawsBox(target) || !isTransparent(style.backgroundColor)) return;
+  const clips = style.overflowX !== "visible" || style.overflowY !== "visible";
+  if (style.borderRadius !== "0px" || clips || drawsBox(target)) return;
 
   const shapes = Array.from(target.children).filter(isOnScreen);
   if (shapes.length === 0) return;
+  // "Left corners from the first, right from the last" only holds for one row;
+  // a stacked list or a question line above the options would mix shapes.
+  const top = shapes[0].getBoundingClientRect().top;
+  const oneRow = shapes.every(
+    (s) => Math.abs(s.getBoundingClientRect().top - top) <= SAME_ROW_TOLERANCE,
+  );
+  if (!oneRow) return;
+
   const first = window.getComputedStyle(shapes[0]);
   const last = window.getComputedStyle(shapes[shapes.length - 1]);
   const corners = [
@@ -43,24 +75,33 @@ function borrowCornerRadius(target) {
     last.borderBottomRightRadius,
     first.borderBottomLeftRadius,
   ];
-  if (corners.every((c) => parseFloat(c) === 0)) return;
-  target.style.borderRadius = corners.join(" ");
+  if (corners.some((c) => parseFloat(c) === 0)) return;
+
+  const id = String(++radiusRuleCount);
+  styleTag.sheet.insertRule(
+    `[data-jaa-radius="${id}"] { border-radius: ${corners.join(" ")} !important; }`,
+    styleTag.sheet.cssRules.length,
+  );
+  target.setAttribute("data-jaa-radius", id);
 }
 
-function highlightField(input, confidence) {
-  borrowCornerRadius(input);
-  const tokenMap = {
-    high: 'var(--jaa-confidence-high)',
-    medium: 'var(--jaa-confidence-medium)',
-    low: 'var(--jaa-confidence-low)',
-  };
-
-  const color = tokenMap[confidence] || tokenMap.low;
-
-  input.style.outline = `var(--jaa-outline-width) solid ${color}`;
-  input.style.outlineOffset = 'var(--jaa-outline-offset)';
-  input.setAttribute('data-jaa-confidence', confidence);
+function highlightField(target, confidence) {
+  const level = CONFIDENCE_LEVELS.includes(confidence) ? confidence : "low";
+  target.setAttribute("data-jaa-confidence", level);
 }
+
+// `target` is picked before filling: a click can reveal follow-up fields that
+// would change which wrapper qualifies.
+function highlightUnit(unit, target, confidence) {
+  const previous = highlightedTargets.get(unit.el);
+  if (previous && previous !== target) clearHighlight(previous);
+  highlightedTargets.set(unit.el, target);
+
+  if (unit.controls && !isLoneToggle(unit)) borrowCornerRadius(target);
+  highlightField(target, confidence);
+}
+
+// --- Label/context detection helpers ---
 
 // CSS.escape because ATS ids often contain brackets, e.g. "question_123[]_4".
 function getLabelElement(input) {
@@ -361,6 +402,9 @@ const MIN_VISIBLE_SIZE = 4;
 // How far up to look for the styled box. react-select nests its input 6 levels
 // deep; the real stop is reaching another field or label, this is a safety net.
 const MAX_WRAPPER_DEPTH = 8;
+// A borderless fallback wrapper may be at most this much larger than the
+// innermost visible one; beyond that it's page layout, not the control.
+const MAX_FALLBACK_GROWTH = 1.5;
 
 // opacity 0 counts as hidden: it hides the element's own outline too.
 function isOnScreen(el) {
@@ -372,8 +416,12 @@ function isOnScreen(el) {
   );
 }
 
+// Alpha 0 in either syntax: legacy "rgba(r, g, b, 0)" or modern "oklch(… / 0)".
+// The "rgba" prefix matters: opaque black "rgb(0, 0, 0)" also ends in ", 0)".
 const isTransparent = (color) =>
-  color === "transparent" || /rgba\(.*,\s*0\)$/.test(color);
+  color === "transparent" ||
+  /^rgba\(.*,\s*0(\.0+)?\)$/.test(color) ||
+  /\/\s*0(\.0+)?%?\)$/.test(color);
 
 function hasVisibleBorder(style) {
   return ["Top", "Right", "Bottom", "Left"].some(
@@ -407,16 +455,21 @@ function hasVisibleFill(el, style) {
 // selects), or a pseudo-element.
 function drawsBox(el) {
   const style = window.getComputedStyle(el);
+  // Focus rings are outlines or shadows that come and go; a focused inner input
+  // must not pass for the visible box. "auto" is the browser's default ring.
+  const isFocused = el.matches(":focus");
   // Our own highlight is an outline too; don't mistake it for the site's box on refill.
   const hasOutline =
+    !isFocused &&
     !el.hasAttribute("data-jaa-confidence") &&
     parseFloat(style.outlineWidth) > 0 &&
     style.outlineStyle !== "none" &&
+    style.outlineStyle !== "auto" &&
     !isTransparent(style.outlineColor);
   return (
     hasVisibleBorder(style) ||
     hasOutline ||
-    style.boxShadow !== "none" ||
+    (!isFocused && style.boxShadow !== "none") ||
     hasVisibleFill(el, style) ||
     hasVisibleBorder(window.getComputedStyle(el, "::before")) ||
     hasVisibleBorder(window.getComputedStyle(el, "::after"))
@@ -430,10 +483,18 @@ function getVisibleControl(el) {
   const comboWrapper = el.parentElement?.closest('[role="combobox"]');
   if (comboWrapper && isOnScreen(comboWrapper)) return comboWrapper;
 
-  // A styled <select> replacement is usually the hidden select's sibling.
+  // A styled <select> replacement is usually the hidden select's sibling. Only
+  // a box-like sibling qualifies: the label, a help text or another field don't.
   if (el.tagName === "SELECT" && !isOnScreen(el)) {
     const sibling = Array.from(el.parentElement?.children || []).find(
-      (s) => s !== el && isVisible(s) && isOnScreen(s),
+      (s) =>
+        s !== el &&
+        s.tagName !== "LABEL" &&
+        isVisible(s) &&
+        isOnScreen(s) &&
+        (drawsBox(s) || s.matches('[role="combobox"], [role="listbox"], [role="button"]')) &&
+        !isFillableField(s) &&
+        !Array.from(s.querySelectorAll(FIELD_SELECTOR)).some(isFillableField),
     );
     if (sibling) return sibling;
   }
@@ -445,9 +506,11 @@ function getVisibleControl(el) {
   const isHiddenBehindBox = isCombobox(el) || !onScreen;
   // Inset-label designs put the border on a wrapper around label + borderless input.
   const ownLabel = getLabelElement(el);
-  // Fallback when no wrapper draws a border (some themes use a background
-  // instead): the outermost wrapper that still holds only this control.
+  // Fallback when no wrapper draws a border: the outermost wrapper that still
+  // holds only this control AND stays close to the innermost one's size, so
+  // nested layout divs can't grow the outline into a whole page column.
   let widestWrapper = null;
+  let baseRect = null;
   let node = el.parentElement;
   for (let depth = 0; node && depth < MAX_WRAPPER_DEPTH; depth++) {
     // Stop at a wrapper holding another field or someone else's label: that's
@@ -460,7 +523,12 @@ function getVisibleControl(el) {
       if (drawsBox(node)) return node;
       // The fallback never takes in the label: without a border, a wrapper
       // around label + input is just the form row.
-      if (labels.length === 0) widestWrapper = node;
+      const rect = node.getBoundingClientRect();
+      baseRect ??= rect;
+      const closeInSize =
+        rect.width <= baseRect.width * MAX_FALLBACK_GROWTH &&
+        rect.height <= baseRect.height * MAX_FALLBACK_GROWTH;
+      if (labels.length === 0 && closeInSize) widestWrapper = node;
     }
     node = node.parentElement;
   }
@@ -1008,13 +1076,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         if (!mapping.value) {
           // Nothing filled, but still mark it so you know we looked at it
-          highlightField(highlightTarget, 'low');
+          highlightUnit(unit, highlightTarget, 'low');
           continue;
         }
 
         const success = await fillUnit(unit, mapping.value);
         // A failed fill gets a low outline too, so it's visibly "needs you".
-        highlightField(highlightTarget, success ? mapping.confidence : 'low');
+        highlightUnit(unit, highlightTarget, success ? mapping.confidence : 'low');
         console.log(
           `Field ${mapping.fieldIndex}: ${success ? "filled" : "FAILED"} with "${mapping.value}"`,
         );
