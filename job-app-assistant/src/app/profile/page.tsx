@@ -2,15 +2,22 @@
 
 import { useState, useEffect } from "react";
 import styles from "./profile.module.css";
+import type {
+  ProfileFields,
+  WorkExperienceInput,
+  EducationInput,
+  CertificationInput,
+  SupplementalQaInput,
+} from "@/types/profile";
 
 export default function ProfilePage() {
-  const [profile, setProfile] = useState<any>(null);
+  const [profile, setProfile] = useState<ProfileFields | null>(null);
   const [skillsText, setSkillsText] = useState("");
-  const [workExperiences, setWorkExperiences] = useState<any[]>([]);
-  const [educationList, setEducationList] = useState<any[]>([]);
-  const [certs, setCerts] = useState<any[]>([]);
+  const [workExperiences, setWorkExperiences] = useState<WorkExperienceInput[]>([]);
+  const [educationList, setEducationList] = useState<EducationInput[]>([]);
+  const [certs, setCerts] = useState<CertificationInput[]>([]);
   const [status, setStatus] = useState("");
-  const [supplementalQa, setSupplementalQA] = useState<any[]>([]);
+  const [supplementalQa, setSupplementalQA] = useState<SupplementalQaInput[]>([]);
 
   useEffect(() => {
     fetch("/api/profile")
