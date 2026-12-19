@@ -491,6 +491,7 @@ async function scanAndReportFieldsOnce() {
       const associatedLabel = getAssociatedLabel(input);
       const selectOptions = getSelectOptions(input);
       const nearbyText = getNearbyText(input);
+      // Shape mirrored by ScannedField in job-app-assistant/src/types/form-fields.ts; update both.
       return {
         index,
         tag: input.tagName,

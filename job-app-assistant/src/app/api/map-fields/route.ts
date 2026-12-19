@@ -13,7 +13,6 @@ import {
   FunctionCallingConfigMode,
   GoogleGenAI,
   type FunctionDeclaration,
-  type Schema,
 } from "@google/genai";
 import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
 import type { FieldMapping, ScannedField } from "@/types/form-fields";
@@ -70,12 +69,11 @@ const anthropicMappingSchema: Anthropic.Tool = {
   input_schema: mappingParameters as Anthropic.Tool.InputSchema,
 };
 
-// Gemini schema adapter. Gemini accepts the lowercase JSON Schema at runtime;
-// the cast only bridges the SDK's uppercase Type enum.
+// Gemini schema adapter: parametersJsonSchema takes plain JSON Schema, so one schema serves both providers
 const geminiMappingSchema: FunctionDeclaration = {
   name: "map_fields",
   description: "Map form fields to profile data values",
-  parameters: mappingParameters as Schema,
+  parametersJsonSchema: mappingParameters,
 };
 
 // Free-tier models, tried in order; each has its own capacity and quota. Flash-Lite goes first:

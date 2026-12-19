@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "prepare": "cd .. && husky job-app-assistant/.husky || true"
+    "prepare": "cd .. && husky job-app-assistant/.husky || exit 0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
