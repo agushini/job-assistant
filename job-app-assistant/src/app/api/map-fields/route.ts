@@ -8,8 +8,14 @@ import {
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import Anthropic from "@anthropic-ai/sdk";
-import { ApiError, GoogleGenAI } from "@google/genai";
+import {
+  ApiError,
+  FunctionCallingConfigMode,
+  GoogleGenAI,
+  type FunctionDeclaration,
+} from "@google/genai";
 import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
+import type { FieldMapping, ScannedField } from "@/types/form-fields";
 
 const anthropic = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -63,11 +69,11 @@ const anthropicMappingSchema: Anthropic.Tool = {
   input_schema: mappingParameters as Anthropic.Tool.InputSchema,
 };
 
-// Gemini schema adapter
-const geminiMappingSchema = {
+// Gemini schema adapter: parametersJsonSchema takes plain JSON Schema, so one schema serves both providers
+const geminiMappingSchema: FunctionDeclaration = {
   name: "map_fields",
   description: "Map form fields to profile data values",
-  parameters: mappingParameters,
+  parametersJsonSchema: mappingParameters,
 };
 
 // Free-tier models, tried in order; each has its own capacity and quota. Flash-Lite goes first:
@@ -84,11 +90,10 @@ async function callGemini(model: string, promptText: string) {
     config: {
       abortSignal: AbortSignal.timeout(GEMINI_CALL_TIMEOUT_MS),
       maxOutputTokens: 4000,
-      // Use 'any' cast to bypass strict SDK internal enum requirements
-      tools: [{ functionDeclarations: [geminiMappingSchema as any] }],
+      tools: [{ functionDeclarations: [geminiMappingSchema] }],
       toolConfig: {
         functionCallingConfig: {
-          mode: "ANY" as any, // Cast to any to satisfy TS Enum requirement
+          mode: FunctionCallingConfigMode.ANY,
           allowedFunctionNames: ["map_fields"],
         },
       },
@@ -103,7 +108,7 @@ async function callGemini(model: string, promptText: string) {
   if (!Array.isArray(args?.mappings)) {
     throw new Error(`${model} did not return a mappings array.`);
   }
-  return { mappings: args.mappings as any[] };
+  return { mappings: args.mappings as FieldMapping[] };
 }
 
 // Returns null only when every Gemini model has failed.
@@ -141,7 +146,7 @@ async function mapWithGemini(promptText: string) {
   return null;
 }
 
-const buildMappingPrompt = (profileContext: any, fillableFields: any) => `
+const buildMappingPrompt = (profileContext: object, fillableFields: ScannedField[]) => `
 Here is a candidate's profile data:
 ${JSON.stringify(profileContext, null, 2)}
 
@@ -188,10 +193,10 @@ For fields categorized "subjective_rating" (self-assessment/rating-scale questio
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const fields = body.fields ?? [];
+    const fields: ScannedField[] = body.fields ?? [];
 
     // Skip EEO fields entirely for this mapping pass — handled separately later
-    const fillableFields = fields.filter((f: any) => !f.isLikelyEeo);
+    const fillableFields = fields.filter((f) => !f.isLikelyEeo);
 
     // Fetch the saved profile
     const [profile] = await db
@@ -224,19 +229,18 @@ export async function POST(req: NextRequest) {
     const useRealApi = process.env.USE_LLM_API === "true";
 
     if (!useRealApi) {
-      const mockMappings = fillableFields.map((f: any) => {
+      const mockMappings = fillableFields.map((f): FieldMapping => {
         const label = (
           f.associatedLabel ||
           f.nearbyText ||
           f.placeholder ||
           f.id ||
-          f.fieldCategory ||
           ""
         ).toLowerCase();
 
         let value = "";
-        let confidence = "low";
-        let fieldCategory = "factual";
+        let confidence: FieldMapping["confidence"] = "low";
+        const fieldCategory = "factual";
 
         if (label.includes("first name")) {
           value = "Jordan";
@@ -309,7 +313,7 @@ export async function POST(req: NextRequest) {
 
     const promptText = buildMappingPrompt(profileContext, fillableFields);
 
-    let result: { mappings: any[] } | null = null;
+    let result: { mappings: FieldMapping[] } | null = null;
     let providerUsed = "";
 
     // --- 1. Free Gemini models first, in order ---
@@ -351,7 +355,7 @@ export async function POST(req: NextRequest) {
       );
 
       if (toolUseBlock) {
-        result = toolUseBlock.input as unknown as { mappings: any[] };
+        result = toolUseBlock.input as { mappings: FieldMapping[] };
       } else {
         result = { mappings: [] };
       }
@@ -360,9 +364,7 @@ export async function POST(req: NextRequest) {
     // Safety net: the prompt makes the right label likely, not certain. An empty
     // "factual" TEXTAREA with no options is almost always a written answer.
     for (const m of result?.mappings ?? []) {
-      const field = fillableFields.find(
-        (f: { index: number; tag?: string; optionCount?: number | null }) => f.index === m.fieldIndex
-      );
+      const field = fillableFields.find((f) => f.index === m.fieldIndex);
       if (field?.tag === "TEXTAREA" && !field.optionCount && m.fieldCategory === "factual" && !m.value) {
         m.fieldCategory = "open_ended";
       }

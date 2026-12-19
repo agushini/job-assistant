@@ -34,5 +34,5 @@ Portfolio project: a Next.js web app plus a Chrome extension that fills job appl
 
 - Web app: `cd job-app-assistant && npm run dev` (serves http://localhost:3000; the extension calls it, so keep it running)
 - Restart `npm run dev` after any `.env.local` change
-- Lint: `cd job-app-assistant && npm run lint`
+- Lint: `cd job-app-assistant && npm run lint` (web app) and `npm run lint:extension` (extension). The pre-commit hook runs both on staged files.
 - Extension: load `chrome-extension/` unpacked in `chrome://extensions`, reload it after edits, and hard-refresh the job page
