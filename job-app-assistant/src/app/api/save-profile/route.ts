@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db, TEST_USER_ID } from '@/db';
 import { profiles, workExperiences, education, certificationsAwards } from '@/db/schema';
+import { eq, desc } from 'drizzle-orm';
 import type { ParsedResume } from '@/types/profile';
 
 export async function POST(req: NextRequest) {
@@ -8,10 +9,29 @@ export async function POST(req: NextRequest) {
     // A type assertion, not validation: it documents the expected shape but doesn't check it at runtime
     const structuredData = (await req.json()) as ParsedResume;
 
+    // A resume can't supply these, so carry them over from the latest profile or a re-upload would erase them
+    const [previousContact] = await db
+      .select({
+        addressLine1: profiles.addressLine1,
+        addressLine2: profiles.addressLine2,
+        city: profiles.city,
+        state: profiles.state,
+        postalCode: profiles.postalCode,
+        country: profiles.country,
+        linkedinUrl: profiles.linkedinUrl,
+        githubUrl: profiles.githubUrl,
+        portfolioUrl: profiles.portfolioUrl,
+      })
+      .from(profiles)
+      .where(eq(profiles.userId, TEST_USER_ID))
+      .orderBy(desc(profiles.createdAt))
+      .limit(1);
+
     // Step 1: Insert the main profile row, get back its generated ID
     const [newProfile] = await db
       .insert(profiles)
       .values({
+        ...previousContact,
         userId: TEST_USER_ID,
         fullName: structuredData.fullName,
         email: structuredData.email,
