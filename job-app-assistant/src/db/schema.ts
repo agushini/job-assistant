@@ -7,7 +7,17 @@ export const profiles = pgTable('profiles', {
   fullName: text('full_name'),
   email: text('email'),
   phone: text('phone'),
-  location: text('location'),
+  location: text('location'), // legacy free text; resume parsing still fills it
+  // Structured contact fields: forms ask for these separately, often as dropdowns
+  addressLine1: text('address_line_1'),
+  addressLine2: text('address_line_2'),
+  city: text('city'),
+  state: text('state'),
+  postalCode: text('postal_code'),
+  country: text('country'),
+  linkedinUrl: text('linkedin_url'),
+  githubUrl: text('github_url'),
+  portfolioUrl: text('portfolio_url'),
   summary: text('summary'),
   skills: jsonb('skills').$type<string[]>().default([]),
   createdAt: timestamp('created_at').defaultNow(),
