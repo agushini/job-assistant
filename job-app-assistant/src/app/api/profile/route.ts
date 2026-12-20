@@ -81,6 +81,15 @@ export async function PUT(req: Request) {
         location: profile.location,
         summary: profile.summary,
         skills: profile.skills,
+        addressLine1: profile.addressLine1,
+        addressLine2: profile.addressLine2,
+        city: profile.city,
+        state: profile.state,
+        postalCode: profile.postalCode,
+        country: profile.country,
+        linkedinUrl: profile.linkedinUrl,
+        githubUrl: profile.githubUrl,
+        portfolioUrl: profile.portfolioUrl,
       })
       .where(eq(profiles.id, profile.id));
 

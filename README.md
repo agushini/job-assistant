@@ -44,14 +44,25 @@ USE_CLAUDE_FALLBACK=false
 Set up the database tables:
 
 1. Use Supabase's **pooled** connection string (port `6543`) for `DATABASE_URL`
-2. The SQL migrations are already generated in `job-app-assistant/src/db/migrations/`. On a fresh database, paste each `.sql` file into Supabase's **SQL Editor** in order (`0000_...`, then `0001_...`) and run it
-3. After changing `src/db/schema.ts`, generate a new migration and paste the new `.sql` file into the SQL Editor the same way:
+2. Create the tables by applying the migrations already in `job-app-assistant/src/db/migrations/`:
 
 ```bash
-npx drizzle-kit generate
+npx drizzle-kit migrate
 ```
 
-> Don't use `drizzle-kit push` or `drizzle-kit migrate`: they crash against this Supabase database.
+#### Changing the database schema
+
+1. Edit `src/db/schema.ts`
+2. Run `npx drizzle-kit generate`. It writes a new `.sql` file to `src/db/migrations/` without touching the database
+3. Read that SQL and check that it does what you expect
+4. Run `npx drizzle-kit migrate` to apply it
+5. Commit the new `.sql` file and the `meta/` folder along with the schema change
+
+`migrate` records every applied file in the `drizzle.__drizzle_migrations` table and runs only files not recorded there yet, so running it again is safe.
+
+> - Don't paste migrations into Supabase's SQL Editor: `migrate` won't know they ran and will try to apply them again
+> - Don't use `drizzle-kit push`: it crashes against this database and leaves no migration history
+> - The `schema "drizzle" already exists, skipping` NOTICEs that `migrate` prints are harmless
 
 Start the dev server (keep it running while you use the extension):
 

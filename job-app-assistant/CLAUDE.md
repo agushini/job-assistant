@@ -5,7 +5,12 @@
 - Path alias: `@/*` maps to `./src/*` (see `tsconfig.json`)
 - DB: PostgreSQL on Supabase via Drizzle ORM; schema in `src/db/schema.ts`
 - `TEST_USER_ID` from `src/db/index.ts` stands in for auth until real auth is built
-- Migrations: `drizzle-kit push` crashes against this database. Use `npx drizzle-kit generate`, then I paste the SQL into Supabase's SQL Editor. Use the pooled connection string (port 6543).
+- Migrations: edit `schema.ts` → `npx drizzle-kit generate` → review the new SQL in `src/db/migrations/` → `npx drizzle-kit migrate`. Commit the SQL and `meta/` files with the schema change.
+  - `migrate` records applied files in `drizzle.__drizzle_migrations` and runs only new ones, so re-running is safe
+  - Never paste a migration into Supabase's SQL Editor: `migrate` won't know it ran and will try it again
+  - Don't use `drizzle-kit push`: it crashes against this database and leaves no migration history
+  - The "schema drizzle already exists" NOTICEs on every `migrate` run are harmless
+  - Pooled connection string (port 6543) works for both the app and `migrate`
 - `next.config.ts` needs `serverExternalPackages: ['pdf-parse']`
 - `pdf-parse` v2 is class based: `new PDFParse({ data }).getText()`
 - LLM routes (`parse-resume`, `map-fields`, `generate-answers`) each check `USE_LLM_API` and have a mock branch. Copy that pattern for any new LLM route.

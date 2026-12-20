@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import styles from "./profile.module.css";
 import type {
+  ContactFields,
   ProfileFields,
   WorkExperienceInput,
   EducationInput,
@@ -61,6 +62,27 @@ export default function ProfilePage() {
   if (!profile)
     return <div className={styles.page}>{status || "Loading..."}</div>;
 
+  // One renderer for the nine contact fields instead of nine copies of the same JSX
+  const contactInput = (
+    key: keyof ContactFields,
+    label: string,
+    type: "text" | "url" = "text",
+  ) => (
+    <div className={styles.formGroup}>
+      <label className={styles.label} htmlFor={key}>
+        {label}
+      </label>
+      <input
+        id={key}
+        type={type}
+        className={styles.input}
+        value={profile[key] ?? ""}
+        // Store a cleared field as null, so "missing" has one meaning when forms are filled
+        onChange={(e) => setProfile({ ...profile, [key]: e.target.value || null })}
+      />
+    </div>
+  );
+
   return (
     <div className={styles.page}>
       <h1>Edit Profile</h1>
@@ -117,6 +139,29 @@ export default function ProfilePage() {
             onChange={(e) => setSkillsText(e.target.value)}
           />
         </div>
+      </div>
+
+      {/* Address */}
+      <div className={styles.section}>
+        <h2 className={styles.sectionTitle}>Address</h2>
+        {contactInput("addressLine1", "Address Line 1")}
+        {contactInput("addressLine2", "Address Line 2")}
+        <div className={styles.cardRow}>
+          {contactInput("city", "City")}
+          {contactInput("state", "State / Province")}
+        </div>
+        <div className={styles.cardRow}>
+          {contactInput("postalCode", "ZIP / Postal Code")}
+          {contactInput("country", "Country")}
+        </div>
+      </div>
+
+      {/* Links */}
+      <div className={styles.section}>
+        <h2 className={styles.sectionTitle}>Links</h2>
+        {contactInput("linkedinUrl", "LinkedIn URL", "url")}
+        {contactInput("githubUrl", "GitHub URL", "url")}
+        {contactInput("portfolioUrl", "Portfolio URL", "url")}
       </div>
 
       {/* Work Experience */}
