@@ -28,7 +28,9 @@ Portfolio project: a Next.js web app plus a Chrome extension that fills job appl
 - **Model tiering:** cheap models for mechanical work (field mapping, parsing), Sonnet only for real writing (screener answers). Avoid redundant calls.
 - **Styling:** CSS Modules only. Never inline styles.
 - **Secrets:** never read, print or commit `.env.local` or any `.env*` file.
-- **Small changes:** one fix per branch and pull request, so the history reads well in an interview. Its fine to have small readMe changes and ClaudeMD changes in unrelated PRs.
+- **Small changes:** one fix per branch and pull request, so the history reads well in an interview.
+  - Issues that build on each other (e.g. a table, its API route and the UI that uses it) can share one branch and PR. Keep separate concerns, like a new data source versus the code that consumes it elsewhere, in their own PRs.
+  - Small README and CLAUDE.md edits are fine in otherwise unrelated PRs.
 
 ## Running locally
 

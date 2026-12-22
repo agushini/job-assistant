@@ -11,6 +11,7 @@ import type {
   SupplementalQaInput,
   StandardAnswers,
 } from "@/types/profile";
+import { EEO_QUESTIONS, EEO_QUESTION_KEYS, type EeoAnswers, type EeoQuestion } from "@/lib/eeo";
 
 const YES_NO = ["Yes", "No"];
 
@@ -22,6 +23,7 @@ export default function ProfilePage() {
   const [certs, setCerts] = useState<CertificationInput[]>([]);
   const [status, setStatus] = useState("");
   const [supplementalQa, setSupplementalQA] = useState<SupplementalQaInput[]>([]);
+  const [eeo, setEeo] = useState<EeoAnswers | null>(null);
 
   useEffect(() => {
     fetch("/api/profile")
@@ -38,6 +40,12 @@ export default function ProfilePage() {
         setCerts(data.certificationsAwards);
         setSupplementalQA(data.supplementalQa);
       });
+    // Separate request: EEO answers live in their own table behind their own route
+    fetch("/api/eeo")
+      .then((res) => res.json())
+      .then((data) => {
+        if (!data.error) setEeo(data.eeo);
+      });
   }, []);
 
   const handleSave = async () => {
@@ -47,19 +55,33 @@ export default function ProfilePage() {
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
 
-    const res = await fetch("/api/profile", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        profile: { ...profile, skills: skillsArray },
-        workExperiences,
-        education: educationList,
-        certificationsAwards: certs,
-        supplementalQa: supplementalQa,
-      }),
-    });
-    const data = await res.json();
-    setStatus(data.success ? "Saved!" : `Error: ${data.error}`);
+    // Both saves run in parallel; they touch different tables, so neither waits on the other
+    const [profileData, eeoData] = await Promise.all([
+      fetch("/api/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          profile: { ...profile, skills: skillsArray },
+          workExperiences,
+          education: educationList,
+          certificationsAwards: certs,
+          supplementalQa: supplementalQa,
+        }),
+      }).then((res) => res.json()),
+      eeo
+        ? fetch("/api/eeo", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(eeo),
+          }).then((res) => res.json())
+        : { success: true },
+    ]);
+    // Not atomic: one save can succeed while the other fails, so name the one that failed
+    const errors = [
+      profileData.success ? null : `profile: ${profileData.error}`,
+      eeoData.success ? null : `EEO: ${eeoData.error}`,
+    ].filter(Boolean);
+    setStatus(errors.length === 0 ? "Saved!" : `Error saving ${errors.join("; ")}`);
   };
 
   if (!profile)
@@ -104,6 +126,29 @@ export default function ProfilePage() {
           onChange={(e) => setStandardAnswer(key, e.target.value)}
         />
       )}
+    </div>
+  );
+
+  // A <select>, unlike the toggle buttons above: race and veteran status have long option lists
+  const eeoSelect = (answers: EeoAnswers, key: EeoQuestion) => (
+    <div className={styles.formGroup} key={key}>
+      <label className={styles.label} htmlFor={`eeo-${key}`}>
+        {EEO_QUESTIONS[key].label}
+      </label>
+      <select
+        id={`eeo-${key}`}
+        className={styles.input}
+        value={answers[key] ?? ""}
+        // "" (Not answered) is stored as null, which leaves the form field blank for a human
+        onChange={(e) => setEeo({ ...answers, [key]: e.target.value || null })}
+      >
+        <option value="">Not answered</option>
+        {EEO_QUESTIONS[key].options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 
@@ -229,6 +274,19 @@ export default function ProfilePage() {
           {standardAnswerInput("salaryExpectation", "Salary expectation (optional)")}
         </div>
       </div>
+
+      {/* EEO answers: stored in their own table and never included in an AI prompt */}
+      {eeo && (
+        <div className={styles.section}>
+          <h2 className={styles.sectionTitle}>Voluntary Self-Identification (EEO)</h2>
+          <p className={styles.hint}>
+            Optional. Employers ask these for equal employment opportunity reporting. Your answers are stored
+            separately from the rest of your profile and are never sent to an AI model; forms are filled from
+            them by exact matching only. &quot;Not answered&quot; leaves the field blank for you to review.
+          </p>
+          {EEO_QUESTION_KEYS.map((key) => eeoSelect(eeo, key))}
+        </div>
+      )}
 
       {/* Work Experience */}
       <div className={styles.section}>

@@ -68,6 +68,25 @@ export const supplementalQa = pgTable('supplemental_qa', {
   answer: text('answer').notNull(),
 });
 
+// EEO (equal employment opportunity) answers — 1:1 with profiles.
+// Own table so sensitive demographics never ride along with profile data into LLM prompts,
+// and can get stricter access rules or be deleted on their own.
+// Values are canonical keys from src/lib/eeo.ts; null = not answered (left blank for a human).
+export const eeoResponses = pgTable('eeo_responses', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  // unique() makes the database enforce 1:1, and gives the upsert in /api/eeo its conflict target
+  profileId: uuid('profile_id')
+    .notNull()
+    .unique()
+    .references(() => profiles.id, { onDelete: 'cascade' }),
+  gender: text('gender'),
+  raceEthnicity: text('race_ethnicity'),
+  hispanicLatino: text('hispanic_latino'),
+  veteranStatus: text('veteran_status'),
+  disabilityStatus: text('disability_status'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
 // Jobs — independent entity, pulled from ATS APIs
 export const jobs = pgTable('jobs', {
   id: uuid('id').primaryKey().defaultRandom(),
