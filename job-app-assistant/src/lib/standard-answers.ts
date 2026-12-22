@@ -14,14 +14,17 @@ type Rule = {
 const RULES: Rule[] = [
   {
     key: "requiresSponsorship",
-    matches: [/\bsponsor/],
+    // Needs visa or "require/need" context: a bare "sponsor" also appears in "who sponsored your referral"
+    matches: [
+      /\b(visa|immigration|h-?1b|employment|work)\b.*\bsponsor/,
+      /\bsponsor(ship)?\b.*\b(visa|immigration|h-?1b)\b/,
+      /\b(require|need)\b.*\bsponsorship\b/,
+    ],
     excludes: [
       // Asking about the past, not about what you'll need
       /\b(previous|past|former|prior)\b/,
       /\bhave you (ever )?been sponsored\b/,
-      // Flipped polarity: "authorized WITHOUT sponsorship?" wants the opposite of the stored answer.
-      // A blind copy would invert the truth, so the model (which has the stored answer) handles it
-      /\bwithout\b/,
+      /\breferr/,
     ],
   },
   {
@@ -31,8 +34,12 @@ const RULES: Rule[] = [
       /\bwork (authori[sz]ation|permit)\b/,
       /\bright to work\b/,
     ],
-    // Anything mentioning sponsorship that the rule above passed on is a combined question: model's call
-    excludes: [/\bsponsor/],
+    excludes: [
+      // Anything mentioning sponsorship that the rule above passed on is a combined question: model's call
+      /\bsponsor/,
+      // "Eligible to work weekends?" is about schedule, not legal status
+      /\b(weekends?|overtime|nights?|shifts?|holidays?|evenings?|hours|travel)\b/,
+    ],
   },
   {
     key: "over18",
@@ -53,13 +60,14 @@ const RULES: Rule[] = [
   },
   {
     key: "startDate",
-    // No bare "start date": that's also the label on education and work-history rows
+    // Only questions that ask for a date or period. No bare "start date" (education and work-history rows),
+    // and no "Are you available to begin within 30 days?", which wants Yes/No, not "2 weeks"
     matches: [
-      /\b(earliest|desired|anticipated|available|availability)\b.*\b(start|begin)/,
+      /\b(earliest|desired|anticipated|available|preferred)\b.*\bstart(ing)? date\b/,
       /\bwhen (can|could|would) you (start|begin)\b/,
       /\bnotice period\b/,
     ],
-    excludes: [/\b(month|year)\b/],
+    excludes: [/\b(month|year)\b/, /^(are|can|could|would|will|do) you\b/],
   },
   {
     key: "salaryExpectation",
@@ -69,7 +77,8 @@ const RULES: Rule[] = [
   },
   {
     key: "securityClearance",
-    matches: [/\bclearance\b/],
+    // Anchored on the kind of clearance: "medical clearance" or "background clearance" is a different question
+    matches: [/\b(security|secret|ts\/sci|government|federal|dod|public trust) clearance\b/, /\bclearance level\b/],
     // "Can you obtain one?" isn't "do you hold one?"
     excludes: [/\b(obtain|eligible|willing|able to get)\b/],
   },
@@ -81,6 +90,10 @@ const RULES: Rule[] = [
 
 // Legal attestations are statements the candidate makes, so they stay a human click (#21 out of scope)
 const ATTESTATION = /\b(i certify|i attest|i agree|i acknowledge|i understand|i confirm)\b/;
+
+// A question asked in the negative wants the opposite of the stored answer: "Are you UNDER 18?",
+// "authorized WITHOUT sponsorship?". A blind copy would invert the truth, so the model handles these.
+const NEGATED = /\b(not|never|unwilling|unable|under|younger|below|without|free (of|from))\b/;
 
 // Names a question might use for a country. Only countries worth telling apart are listed;
 // a country not on this list can't trigger the "different country" guard.
@@ -143,7 +156,7 @@ function questionText(field: ScannedField): string {
  */
 export function matchStandardQuestion(field: ScannedField, profileCountry: string | null): StandardAnswerKey | null {
   const question = questionText(field);
-  if (!question || ATTESTATION.test(question)) return null;
+  if (!question || ATTESTATION.test(question) || NEGATED.test(question)) return null;
 
   const rule = RULES.find(
     (r) => r.matches.some((re) => re.test(question)) && !r.excludes?.some((re) => re.test(question)),
@@ -155,6 +168,10 @@ export function matchStandardQuestion(field: ScannedField, profileCountry: strin
     const home = canonicalCountry(profileCountry);
     const named = countriesNamed(question);
     if (named.length > 0 && (!home || named.some((c) => c !== home))) return null;
+    // A place the alias list doesn't know ("Ireland", "the country where this role is based") can't be
+    // assumed to be home. Only a question naming no place at all is taken to mean the home country.
+    const place = question.match(/\b(?:work|employment|employed) in (?:the )?([a-z.' ]+?)(?:\?|,|$| without| for| on| at)/)?.[1];
+    if (place && canonicalCountry(place) !== home) return null;
   }
 
   // A date picker needs a real date, not "2 weeks"

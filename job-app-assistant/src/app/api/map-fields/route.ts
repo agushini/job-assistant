@@ -408,7 +408,10 @@ export async function POST(req: NextRequest) {
     // "factual" TEXTAREA with no options is almost always a written answer.
     for (const m of result?.mappings ?? []) {
       const field = modelFields.find((f) => f.index === m.fieldIndex);
-      if (field?.tag === "TEXTAREA" && !field.optionCount && m.fieldCategory === "factual" && !m.value) {
+      // Skip standard questions: a deliberate blank must not be relabeled and sent to the writing model
+      const isOpenEndedMiss =
+        field?.tag === "TEXTAREA" && !field.optionCount && m.fieldCategory === "factual" && !m.value;
+      if (isOpenEndedMiss && !m.standardAnswerKey) {
         m.fieldCategory = "open_ended";
       }
       // Each line is a phrasing to add to the rules in lib/standard-answers.ts, moving it to the free path
