@@ -9,11 +9,12 @@
   - `migrate` records applied files in `drizzle.__drizzle_migrations` and runs only new ones, so re-running is safe
   - Never paste a migration into Supabase's SQL Editor: `migrate` won't know it ran and will try it again
   - Don't use `drizzle-kit push`: it crashes against this database and leaves no migration history
-  - The "schema drizzle already exists" NOTICEs on every `migrate` run are harmless
+  - The "schema drizzle already exists" and "relation __drizzle_migrations already exists" NOTICEs (code 42P07) on every `migrate` run are harmless
   - Pooled connection string (port 6543) works for both the app and `migrate`
 - `next.config.ts` needs `serverExternalPackages: ['pdf-parse']`
 - `pdf-parse` v2 is class based: `new PDFParse({ data }).getText()`
 - LLM routes (`parse-resume`, `map-fields`, `generate-answers`) each check `USE_LLM_API` and have a mock branch. Copy that pattern for any new LLM route.
 - Field categories from `map-fields`: `factual | subjective_rating | open_ended | eeo | screening`. EEO fields are excluded from the mapping call. `screening` answers must cite an allowed source or are blanked; work authorization, sponsorship and age accept only saved answers, never the resume (`src/lib/standard-answers.ts`).
+- EEO answers live in `eeo_responses` (1:1 with profiles) behind `/api/eeo`, as canonical values from `src/lib/eeo.ts`. Never load them into an LLM prompt; fill EEO fields by code only.
 - Profile `PUT` deletes and reinserts child rows (accepted tradeoff; row IDs don't persist)
 - Data design: JSONB for data edited as one block, separate tables for items edited independently
