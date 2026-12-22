@@ -1,4 +1,5 @@
 import { pgTable, uuid, text, timestamp, jsonb, integer } from 'drizzle-orm/pg-core';
+import type { StandardAnswers } from '@/types/profile';
 
 // Profiles — 1:1 with a Supabase auth user
 export const profiles = pgTable('profiles', {
@@ -20,6 +21,8 @@ export const profiles = pgTable('profiles', {
   portfolioUrl: text('portfolio_url'),
   summary: text('summary'),
   skills: jsonb('skills').$type<string[]>().default([]),
+  // JSONB: the answers are edited and saved as one block, never queried one by one
+  standardAnswers: jsonb('standard_answers').$type<StandardAnswers>().default({}),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

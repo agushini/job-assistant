@@ -22,6 +22,13 @@
       "when": 1797751038819,
       "tag": "0002_smiling_eternals",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797926853558,
+      "tag": "0003_left_warbound",
+      "breakpoints": true
     }
   ]
 }

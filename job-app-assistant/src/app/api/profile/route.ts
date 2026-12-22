@@ -90,6 +90,7 @@ export async function PUT(req: Request) {
         linkedinUrl: profile.linkedinUrl,
         githubUrl: profile.githubUrl,
         portfolioUrl: profile.portfolioUrl,
+        standardAnswers: profile.standardAnswers,
       })
       .where(eq(profiles.id, profile.id));
 
