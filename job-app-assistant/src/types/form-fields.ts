@@ -25,7 +25,8 @@ export type FieldMapping = {
   value: string;
   confidence: "high" | "medium" | "low";
   fieldCategory: FieldCategory;
-  // For "screening" fields: the saved answer the model used. Checked in lib/standard-answers.ts
+  // For "screening" fields: what is asked and where the answer came from. Checked in lib/standard-answers.ts
+  screeningTopic?: string;
   screeningSource?: string;
 };
 

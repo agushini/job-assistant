@@ -2,7 +2,7 @@ import type { FieldMapping } from "@/types/form-fields";
 import type { StandardAnswers } from "@/types/profile";
 
 // `satisfies` makes TypeScript reject a missing or misspelled key, so this list can't drift from the type
-const KEYS = {
+const TOPICS = {
   workAuthorized: true,
   requiresSponsorship: true,
   over18: true,
@@ -14,8 +14,13 @@ const KEYS = {
   nonCompete: true,
 } satisfies Record<keyof StandardAnswers, true>;
 
-// Every place a screening answer may come from. Sent to the model as an enum, so it can't invent a source.
-export const SCREENING_SOURCES = [...Object.keys(KEYS), "supplementalQa", "none"];
+// Sent to the model as enums, so it can't invent a topic or a source
+export const SCREENING_TOPICS = Object.keys(TOPICS);
+export const SCREENING_SOURCES = ["standardAnswers", "supplementalQa", "profile", "none"];
+
+// Resumes hint at these without settling them (a US degree isn't work authorization), so a guess
+// here would be a false legal statement. Only the candidate's own saved answers count.
+const SAVED_ANSWERS_ONLY = new Set(["workAuthorized", "requiresSponsorship", "over18"]);
 
 /**
  * Blanks any screening answer that doesn't cite something the candidate saved.
@@ -28,15 +33,20 @@ export function checkScreeningSource(
 ): FieldMapping {
   if (mapping.fieldCategory !== "screening") return mapping;
 
-  const source = mapping.screeningSource;
-  if (mapping.value && source === "supplementalQa" && hasSupplementalQa) {
-    // Free-text notes take more interpretation than a saved answer, so they never get a "high" outline
-    return { ...mapping, confidence: mapping.confidence === "high" ? "medium" : mapping.confidence };
-  }
+  const { value, screeningTopic: topic, screeningSource: source } = mapping;
+  const isKnownTopic = topic !== undefined && Object.hasOwn(TOPICS, topic);
 
-  const isStandardKey = source !== undefined && Object.hasOwn(KEYS, source);
-  if (mapping.value && isStandardKey && standardAnswers[source as keyof StandardAnswers]?.trim()) {
-    return mapping;
+  if (value && isKnownTopic) {
+    if (source === "standardAnswers" && standardAnswers[topic as keyof StandardAnswers]?.trim()) {
+      return mapping;
+    }
+    const isAllowed =
+      (source === "supplementalQa" && hasSupplementalQa) ||
+      (source === "profile" && !SAVED_ANSWERS_ONLY.has(topic));
+    if (isAllowed) {
+      // These take more interpretation than a saved answer, so they never get a "high" outline
+      return { ...mapping, confidence: mapping.confidence === "high" ? "medium" : mapping.confidence };
+    }
   }
   return { ...mapping, value: "", confidence: "low" };
 }

@@ -14,6 +14,6 @@
 - `next.config.ts` needs `serverExternalPackages: ['pdf-parse']`
 - `pdf-parse` v2 is class based: `new PDFParse({ data }).getText()`
 - LLM routes (`parse-resume`, `map-fields`, `generate-answers`) each check `USE_LLM_API` and have a mock branch. Copy that pattern for any new LLM route.
-- Field categories from `map-fields`: `factual | subjective_rating | open_ended | eeo | screening`. EEO fields are excluded from the mapping call. `screening` answers must cite a saved answer or are blanked (`src/lib/standard-answers.ts`).
+- Field categories from `map-fields`: `factual | subjective_rating | open_ended | eeo | screening`. EEO fields are excluded from the mapping call. `screening` answers must cite an allowed source or are blanked; work authorization, sponsorship and age accept only saved answers, never the resume (`src/lib/standard-answers.ts`).
 - Profile `PUT` deletes and reinserts child rows (accepted tradeoff; row IDs don't persist)
 - Data design: JSONB for data edited as one block, separate tables for items edited independently
