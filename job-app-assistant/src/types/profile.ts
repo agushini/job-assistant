@@ -30,7 +30,23 @@ export type ContactFields = Pick<
   | "portfolioUrl"
 >;
 
-export type ProfileFields = ResumeFields & ContactFields;
+// The candidate's own answers to screening questions that are the same for every job.
+// Plain text ("Yes", "2 weeks"); the extension maps it onto each form's options.
+export type StandardAnswers = {
+  workAuthorized?: string;
+  requiresSponsorship?: string;
+  over18?: string;
+  willingToRelocate?: string;
+  workArrangement?: string;
+  startDate?: string;
+  salaryExpectation?: string;
+  securityClearance?: string;
+  nonCompete?: string;
+};
+
+export type ProfileFields = ResumeFields &
+  ContactFields &
+  Pick<typeof profiles.$inferSelect, "standardAnswers">;
 export type WorkExperienceInput = Omit<typeof workExperiences.$inferInsert, ServerKeys | "order">;
 export type EducationInput = Omit<typeof education.$inferInsert, ServerKeys>;
 export type CertificationInput = Omit<typeof certificationsAwards.$inferInsert, ServerKeys>;

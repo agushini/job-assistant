@@ -25,6 +25,10 @@ export type FieldMapping = {
   value: string;
   confidence: "high" | "medium" | "low";
   fieldCategory: FieldCategory;
+  // Set when the value came from the profile's stored answers, not a model
+  source?: "standard_answers";
+  // Set by the model when it answered from standardAnswers: a phrasing the regex rules missed
+  standardAnswerKey?: string;
 };
 
 export type GeneratedAnswer = {

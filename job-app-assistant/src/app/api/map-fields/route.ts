@@ -15,6 +15,7 @@ import {
   type FunctionDeclaration,
 } from "@google/genai";
 import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
+import { answerStandardQuestions } from "@/lib/standard-answers";
 import type { FieldMapping, ScannedField } from "@/types/form-fields";
 
 const anthropic = new Anthropic({
@@ -53,6 +54,11 @@ const mappingParameters = {
             enum: ["factual", "subjective_rating", "open_ended", "eeo"],
             description:
               'factual = objective lookup (name, dates, schools). subjective_rating = self-assessment scale (e.g. "rate your familiarity 1-5"). open_ended = free-text question needing a real written answer (e.g. "why do you want to work here"). eeo = demographic self-ID field.',
+          },
+          standardAnswerKey: {
+            type: "string",
+            description:
+              "Only when this field was answered from (or left empty because of) standardAnswers: the key used, e.g. \"requiresSponsorship\". Omit otherwise.",
           },
         },
         required: ["fieldIndex", "value", "confidence", "fieldCategory"],
@@ -188,6 +194,15 @@ question and "options" are the choices. Pick from "options" exactly as above.
 - A single checkbox is sent with options ["Yes", "No"] and its statement as the label (e.g. "I agree to the privacy
   policy"). Return "Yes" to check it or "No" to leave it unchecked.
 
+Screening questions about work authorization, visa sponsorship, age, relocation, work arrangement, start date or notice
+period, salary expectations, security clearance, or non-compete agreements must be answered ONLY from "standardAnswers".
+Never infer them from location, education, or work history: a wrong answer is a false statement on a real application.
+- "workAuthorized" and "requiresSponsorship" are about the candidate's own "country". If the question is about a
+  different country, or the needed answer is missing, return an empty value with "low" confidence.
+- Map the stored answer onto the field's options (e.g. a stored "No" for sponsorship → "No, I will not require
+  sponsorship"). If no option clearly matches, return an empty value with "low" confidence.
+- Set "standardAnswerKey" to the key you used for every such field.
+
 For fields categorized "subjective_rating" (self-assessment/rating-scale questions):
 - If the field includes an "options" array, you MUST select one of those exact option strings — never write free text.
 - Ground your choice in the candidate's actual resume data (skills, work experience descriptions) and supplemental Q&A answers. 
@@ -235,11 +250,16 @@ export async function POST(req: NextRequest) {
       .from(supplementalQa)
       .where(eq(supplementalQa.profileId, profile.id));
 
+    // Free and deterministic, so it runs before the mock/real split and its matches never reach a model
+    const standardAnswers = profile.standardAnswers ?? {};
+    const standard = answerStandardQuestions(fillableFields, standardAnswers, profile.country);
+    const modelFields = standard.remaining;
+
     // Refactored to act as a master switch for ALL LLM calls
     const useRealApi = process.env.USE_LLM_API === "true";
 
     if (!useRealApi) {
-      const mockMappings = fillableFields.map((f): FieldMapping => {
+      const mockMappings = modelFields.map((f): FieldMapping => {
         const label = (
           f.associatedLabel ||
           f.nearbyText ||
@@ -312,7 +332,12 @@ export async function POST(req: NextRequest) {
           fieldCategory,
         };
       });
-      return NextResponse.json({ mappings: mockMappings, mock: true });
+      return NextResponse.json({ mappings: [...standard.mappings, ...mockMappings], mock: true });
+    }
+
+    // Every field was a standard question: skip the model call entirely
+    if (modelFields.length === 0) {
+      return NextResponse.json({ mappings: standard.mappings, provider: "standard_answers", mock: false });
     }
 
     const profileContext = {
@@ -320,13 +345,16 @@ export async function POST(req: NextRequest) {
       email: profile.email,
       phone: profile.phone,
       location: profile.location,
+      country: profile.country,
       skills: profile.skills,
       workExperiences: workExp,
       education: edu,
       supplementalQa: supplementalQaRows,
+      // Safety net for phrasings the regex rules miss, so the model reads the answer instead of guessing
+      standardAnswers,
     };
 
-    const promptText = buildMappingPrompt(profileContext, fillableFields);
+    const promptText = buildMappingPrompt(profileContext, modelFields);
 
     let result: { mappings: FieldMapping[] } | null = null;
     let providerUsed = "";
@@ -379,13 +407,22 @@ export async function POST(req: NextRequest) {
     // Safety net: the prompt makes the right label likely, not certain. An empty
     // "factual" TEXTAREA with no options is almost always a written answer.
     for (const m of result?.mappings ?? []) {
-      const field = fillableFields.find((f) => f.index === m.fieldIndex);
+      const field = modelFields.find((f) => f.index === m.fieldIndex);
       if (field?.tag === "TEXTAREA" && !field.optionCount && m.fieldCategory === "factual" && !m.value) {
         m.fieldCategory = "open_ended";
       }
+      // Each line is a phrasing to add to the rules in lib/standard-answers.ts, moving it to the free path
+      if (m.standardAnswerKey) {
+        const label = field?.associatedLabel || field?.nearbyText || `field ${m.fieldIndex}`;
+        console.info(`[standard answers] rule miss, model used ${m.standardAnswerKey}: "${label}"`);
+      }
     }
 
-    return NextResponse.json({ ...result, provider: providerUsed, mock: false });
+    return NextResponse.json({
+      mappings: [...standard.mappings, ...(result?.mappings ?? [])],
+      provider: providerUsed,
+      mock: false,
+    });
   } catch (error) {
     console.error("Map-fields error:", error);
     return NextResponse.json(
