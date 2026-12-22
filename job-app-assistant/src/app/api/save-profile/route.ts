@@ -21,6 +21,7 @@ export async function POST(req: NextRequest) {
         linkedinUrl: profiles.linkedinUrl,
         githubUrl: profiles.githubUrl,
         portfolioUrl: profiles.portfolioUrl,
+        standardAnswers: profiles.standardAnswers,
       })
       .from(profiles)
       .where(eq(profiles.userId, TEST_USER_ID))

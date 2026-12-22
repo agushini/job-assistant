@@ -9,7 +9,10 @@ import type {
   EducationInput,
   CertificationInput,
   SupplementalQaInput,
+  StandardAnswers,
 } from "@/types/profile";
+
+const YES_NO = ["Yes", "No"];
 
 export default function ProfilePage() {
   const [profile, setProfile] = useState<ProfileFields | null>(null);
@@ -61,6 +64,48 @@ export default function ProfilePage() {
 
   if (!profile)
     return <div className={styles.page}>{status || "Loading..."}</div>;
+
+  // A blank choice deletes the key, so "not answered" means the field is left for a human, never guessed
+  const setStandardAnswer = (key: keyof StandardAnswers, value: string) => {
+    const next: StandardAnswers = { ...profile.standardAnswers };
+    if (value.trim()) next[key] = value;
+    else delete next[key];
+    setProfile({ ...profile, standardAnswers: next });
+  };
+
+  const standardAnswerInput = (key: keyof StandardAnswers, label: string, choices?: string[]) => (
+    <div className={styles.formGroup}>
+      <label className={styles.label} htmlFor={choices ? undefined : key} id={`${key}-label`}>
+        {label}
+      </label>
+      {choices ? (
+        // Toggle buttons, not a <select>: clicking the active choice again clears it back to "not answered"
+        <div className={styles.toggleGroup} role="group" aria-labelledby={`${key}-label`}>
+          {choices.map((c) => {
+            const isSelected = profile.standardAnswers?.[key] === c;
+            return (
+              <button
+                key={c}
+                type="button" // never a submit button
+                aria-pressed={isSelected}
+                className={`${styles.toggleButton} ${isSelected ? styles.toggleButtonSelected : ""}`}
+                onClick={() => setStandardAnswer(key, isSelected ? "" : c)}
+              >
+                {c}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <input
+          id={key}
+          className={styles.input}
+          value={profile.standardAnswers?.[key] ?? ""}
+          onChange={(e) => setStandardAnswer(key, e.target.value)}
+        />
+      )}
+    </div>
+  );
 
   // One renderer for the nine contact fields instead of nine copies of the same JSX
   const contactInput = (
@@ -162,6 +207,27 @@ export default function ProfilePage() {
         {contactInput("linkedinUrl", "LinkedIn URL", "url")}
         {contactInput("githubUrl", "GitHub URL", "url")}
         {contactInput("portfolioUrl", "Portfolio URL", "url")}
+      </div>
+
+      {/* Standard screening answers: filled straight into forms, never guessed by a model */}
+      <div className={styles.section}>
+        <h2 className={styles.sectionTitle}>Screening Answers</h2>
+        <p className={styles.hint}>
+          Your answers to questions that are the same on every application. Forms are filled from these exactly;
+          anything left unanswered is left blank for you to review. Click a selected answer again to clear it.
+          Work authorization and sponsorship refer to the Country above.
+        </p>
+        {standardAnswerInput("workAuthorized", "Legally authorized to work in your country?", YES_NO)}
+        {standardAnswerInput("requiresSponsorship", "Now or in the future require visa sponsorship?", YES_NO)}
+        {standardAnswerInput("over18", "At least 18 years old?", YES_NO)}
+        {standardAnswerInput("willingToRelocate", "Willing to relocate?", YES_NO)}
+        {standardAnswerInput("workArrangement", "Preferred work arrangement", ["Remote", "Hybrid", "On-site"])}
+        {standardAnswerInput("securityClearance", "Currently hold a security clearance?", YES_NO)}
+        {standardAnswerInput("nonCompete", "Bound by a non-compete or non-solicitation agreement?", YES_NO)}
+        <div className={styles.cardRow}>
+          {standardAnswerInput("startDate", "Earliest start / notice period")}
+          {standardAnswerInput("salaryExpectation", "Salary expectation (optional)")}
+        </div>
       </div>
 
       {/* Work Experience */}

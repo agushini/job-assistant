@@ -15,6 +15,7 @@ import {
   type FunctionDeclaration,
 } from "@google/genai";
 import { logAnthropicUsage, logGeminiUsage } from "@/lib/llm-usage";
+import { checkScreeningSource, SCREENING_SOURCES } from "@/lib/standard-answers";
 import type { FieldMapping, ScannedField } from "@/types/form-fields";
 
 const anthropic = new Anthropic({
@@ -50,9 +51,15 @@ const mappingParameters = {
           },
           fieldCategory: {
             type: "string",
-            enum: ["factual", "subjective_rating", "open_ended", "eeo"],
+            enum: ["factual", "subjective_rating", "open_ended", "eeo", "screening"],
             description:
-              'factual = objective lookup (name, dates, schools). subjective_rating = self-assessment scale (e.g. "rate your familiarity 1-5"). open_ended = free-text question needing a real written answer (e.g. "why do you want to work here"). eeo = demographic self-ID field.',
+              'factual = objective lookup (name, dates, schools). subjective_rating = self-assessment scale (e.g. "rate your familiarity 1-5"). open_ended = free-text question needing a real written answer (e.g. "why do you want to work here"). eeo = demographic self-ID field. screening = standard eligibility or logistics question (work authorization, sponsorship, start date...).',
+          },
+          screeningSource: {
+            type: "string",
+            enum: SCREENING_SOURCES,
+            description:
+              'Required when fieldCategory is "screening", omit otherwise: the standardAnswers key the value came from, "supplementalQa", or "none" if nothing saved answers it.',
           },
         },
         required: ["fieldIndex", "value", "confidence", "fieldCategory"],
@@ -165,12 +172,15 @@ candidate lives; a "Year" field grouped with "Graduation" refers to the graduati
 Every field gets a "fieldCategory". Choose it with these rules, checked in order:
 1. The field asks for demographic self-identification (gender, race/ethnicity, veteran or disability status, pronouns,
    sexual orientation) → "eeo", with an empty value and "low" confidence. Never answer these from the profile.
-2. The field has an "options" array or an "optionCount" → "factual" (or "subjective_rating" if it is a self-assessment scale).
-3. The field asks the candidate to write their own answer in sentences → "open_ended". Examples: "Why do you want to work
+2. The field asks about work authorization, visa sponsorship, age, relocation, work arrangement, start date or notice
+   period, salary expectations, security clearance, or a non-compete agreement → "screening", whatever its type. See the
+   screening rules below.
+3. The field has an "options" array or an "optionCount" → "factual" (or "subjective_rating" if it is a self-assessment scale).
+4. The field asks the candidate to write their own answer in sentences → "open_ended". Examples: "Why do you want to work
    here?", "Describe a time when...", "Tell us about a project you're proud of", "Anything else you'd like us to know?",
    cover letter or "additional information" boxes. A "tag" of "TEXTAREA" is a strong sign, but a plain text input asking
    one of these questions is still "open_ended".
-4. Anything else that can be answered by looking up a fact in the profile (name, email, dates, school, URLs, years of
+5. Anything else that can be answered by looking up a fact in the profile (name, email, dates, school, URLs, years of
    experience) → "factual".
 The "open_ended" label is what routes a field to a separate, stronger writing model. If you label a free-text question
 "factual", it is left blank and never answered — so when in doubt between "factual" and "open_ended" for a question that
@@ -187,6 +197,25 @@ question and "options" are the choices. Pick from "options" exactly as above.
   exactly from "options", joined by " | " (e.g. "LinkedIn | Company website").
 - A single checkbox is sent with options ["Yes", "No"] and its statement as the label (e.g. "I agree to the privacy
   policy"). Return "Yes" to check it or "No" to leave it unchecked.
+
+For fields categorized "screening":
+- Answer ONLY from "standardAnswers" or "supplementalQa". Never infer from location, education, or work history: a wrong
+  answer is a false statement on a real application. If neither one answers the question, return an empty value, "low"
+  confidence and "screeningSource" "none".
+- If both apply, use "supplementalQa" when it is more specific to the question; otherwise use "standardAnswers".
+- Work out what the question is really asking before copying a saved answer:
+  - "Will you require our assistance with work authorization?" or "Do you need a work permit?" asks about sponsorship.
+  - Reversed wording needs the reversed answer: with "requiresSponsorship" "No", "Can you work without sponsorship?" is
+    "Yes"; with "over18" "Yes", "Are you under 18?" is "No".
+  - A question asking for details ("Which visa type?", "Describe your non-compete") needs those details, not "Yes" or "No".
+- "workAuthorized" and "requiresSponsorship" are about the candidate's own "country". If the question names a different
+  country, they don't answer it. If it says "the country where this job is located" without naming one, assume the
+  candidate's own country with "medium" confidence.
+- Map the answer onto the field's options (e.g. a saved "No" for sponsorship → "No, I will not require sponsorship"). If
+  no option clearly matches, return an empty value with "low" confidence.
+- Use "high" confidence when a saved answer directly settles the question, including reversed wording. Use "medium" when
+  you had to interpret or combine.
+- Set "screeningSource" to the "standardAnswers" key you used, "supplementalQa", or "none".
 
 For fields categorized "subjective_rating" (self-assessment/rating-scale questions):
 - If the field includes an "options" array, you MUST select one of those exact option strings — never write free text.
@@ -315,15 +344,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ mappings: mockMappings, mock: true });
     }
 
+    const standardAnswers = profile.standardAnswers ?? {};
     const profileContext = {
       fullName: profile.fullName,
       email: profile.email,
       phone: profile.phone,
       location: profile.location,
+      country: profile.country,
       skills: profile.skills,
       workExperiences: workExp,
       education: edu,
       supplementalQa: supplementalQaRows,
+      standardAnswers,
     };
 
     const promptText = buildMappingPrompt(profileContext, fillableFields);
@@ -385,7 +417,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ...result, provider: providerUsed, mock: false });
+    // The prompt asks for saved answers only; this enforces it
+    const mappings = (result?.mappings ?? []).map((m) =>
+      checkScreeningSource(m, standardAnswers, supplementalQaRows.length > 0),
+    );
+
+    return NextResponse.json({ mappings, provider: providerUsed, mock: false });
   } catch (error) {
     console.error("Map-fields error:", error);
     return NextResponse.json(

@@ -91,3 +91,41 @@
   margin-top: 0.75rem;
   color: #555;
 }
+.hint {
+  font-size: 0.875rem;
+  color: var(--foreground);
+  opacity: 0.75;
+  margin-bottom: 1rem;
+}
+
+.toggleGroup {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* Page color variables, not hard-coded colors, so contrast holds in light and dark mode */
+.toggleButton {
+  min-width: 4.5rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.toggleButton:hover {
+  border-color: var(--foreground);
+}
+
+.toggleButton:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.toggleButtonSelected {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+}

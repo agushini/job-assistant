@@ -18,13 +18,15 @@ export type ScannedField = {
   isLikelyEeo: boolean;
 };
 
-export type FieldCategory = "factual" | "subjective_rating" | "open_ended" | "eeo";
+export type FieldCategory = "factual" | "subjective_rating" | "open_ended" | "eeo" | "screening";
 
 export type FieldMapping = {
   fieldIndex: number;
   value: string;
   confidence: "high" | "medium" | "low";
   fieldCategory: FieldCategory;
+  // For "screening" fields: the saved answer the model used. Checked in lib/standard-answers.ts
+  screeningSource?: string;
 };
 
 export type GeneratedAnswer = {
